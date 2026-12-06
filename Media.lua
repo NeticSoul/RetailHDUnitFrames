@@ -25,8 +25,13 @@ ns.media = {
 
     target = { M .. "target", 192, 67, 0, 384 / 512, 0, 134 / 256 },
     -- 188 wide on its sheet, but its left line to ring runs 1.25 shorter than the art's: drawn 189.5
-    -- wide, every line and the ring land on the art's.
-    targetFlash = { M .. "target-flash", 189.5, 67, 0, 376 / 512, 0, 134 / 256 },
+    -- wide, every line lands on the art's. Retouched to fit this art (uncompressed, so the touches
+    -- stay exact): its ring drawn a unit higher, onto the art's ring (it sat a unit lower: thin
+    -- above, thick and doubled below); its lines straight and even up to the ring (the ring's halo
+    -- hugged their last units, a step in each line, and two fainter pixels made a notch at each
+    -- joint); its halo cleared inside the bars' windows left of the ring (a red smear over an empty
+    -- bar there).
+    targetFlash = { M .. "target-flash.tga", 189.5, 67, 0, 376 / 512, 0, 134 / 256 },
     targetType = { M .. "target-type", 135, 18, 0, 270 / 512, 0, 35 / 64 },
     targetHealthMask = { M .. "mask-target-health", 129, 32, 0, 1, 0, 1 }, -- 129 wide, as DragonflightUI
     targetManaMask = { M .. "mask-target-mana", 256, 16, 0, 1, 0, 1 },

@@ -322,9 +322,10 @@ end
 -- Visibility and layers. Hide parks a region in a hidden frame of ours: hidden for good, whatever
 -- the client shows or fades; Unhide gives it back to its own parent.
 --
--- Layers above the bars, as in retail: 1 = glows (combat, rest), 2 = names, levels and elite
--- dragon, 3 = icons: the client's groups (attack, leader, rest, raid...) and the retail PvP icon,
--- over the level circle, 4 = damage and healing numbers on the portrait, over every icon.
+-- Layers above the bars, as in retail: 1 = glows (combat, rest; the target's combat glow stays
+-- under its bars, as in Midnight), 2 = names, levels and elite dragon, 3 = icons: the client's
+-- groups (attack, leader, rest, raid...) and the retail PvP icon, over the level circle, 4 = damage
+-- and healing numbers on the portrait, over every icon.
 -- Forever draws all of these below the bars. A region of the client moves into an ordinary frame
 -- of ours at that layer; a frame of the client is raised to it. The client keeps showing, fading
 -- and coloring them as before.
@@ -691,8 +692,8 @@ end
 
 -- kind: "health" or "power". anchor: the region the text spans; trim cuts its right side and lead
 -- its left side, negative ones widen it (a power bar that runs past the health bar, under the
--- ring: texts line up).
-function ns.Text(frame, bar, kind, anchor, trim, lead, font)
+-- ring: texts line up); top cuts its top, lowering the text by half as much.
+function ns.Text(frame, bar, kind, anchor, trim, lead, font, top)
     if not frame or not bar or not anchor then
         return
     end
@@ -744,7 +745,7 @@ function ns.Text(frame, bar, kind, anchor, trim, lead, font)
         text.right:SetFontObject(object)
     end
     text.holder:ClearAllPoints()
-    text.holder:SetPoint("TOPLEFT", anchor, "TOPLEFT", lead or 0, 0)
+    text.holder:SetPoint("TOPLEFT", anchor, "TOPLEFT", lead or 0, -(top or 0))
     text.holder:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMRIGHT", -(trim or 0), 0)
     SafeUpdateText(bar)
 end

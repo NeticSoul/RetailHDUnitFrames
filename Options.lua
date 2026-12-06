@@ -15,6 +15,7 @@ local DEFAULTS = {
     level = "RETAIL",
     pvp = "RETAIL",
     classColor = false,
+    reactionColor = false,
     lossAnimation = true,
     classIcons = false,
     groupTab = true,
@@ -168,6 +169,9 @@ local APPLY = {
     classColor = function()
         ns.RefreshAll(false)
     end,
+    reactionColor = function()
+        ns.RefreshAll(false)
+    end,
     lossAnimation = Relayout,
     classIcons = function()
         ns.UpdatePortraits()
@@ -285,6 +289,7 @@ function ns.InitOptions()
     Dropdown("pvp")
     Checkbox("classIcons")
     Checkbox("classColor")
+    Checkbox("reactionColor")
     Checkbox("lossAnimation")
     Checkbox("groupTab")
     Checkbox("threat")

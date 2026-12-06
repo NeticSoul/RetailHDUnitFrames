@@ -3,11 +3,12 @@
     Copyright (c) 2026 NeticSoul. Released under the MIT License (see LICENSE).
 
     DragonflightUI's HD art on Forever's own unit frames: player, pet, target, focus, their
-    targets, and party. Player and target bars use the client's pre-70425 ("Beta") geometry, which
-    drew this same art (as restored by SeamlessUnitframes, MIT); the small frames' bars, the
+    targets, and party. Target bars use the client's pre-70425 ("Beta") geometry, which drew this
+    same art (as restored by SeamlessUnitframes, MIT); the player's and the small frames' bars, the
     portraits and the glows sit where they were measured on the HD art itself; masks, PvP icon
     and elite dragon follow DragonflightUI; layering and the health-loss bar follow Midnight's own
-    frames. Optional pieces: class icons for portraits, the group tab, threat and name background.
+    frames. Optional pieces: class icons for portraits, health by class or reaction, the group tab,
+    threat and name background.
 ]]
 local ADDON, ns = ...
 local Paint, Fill, Place, Text, Readable = ns.Paint, ns.Fill, ns.Place, ns.Text, ns.Readable
@@ -29,8 +30,21 @@ local PARTY_SHIFT_X, PARTY_SHIFT_Y = 3, -1.5
 -- The small frames' mana mask, from the mana bar's corner: it ends half a unit above the window's
 -- bottom line, the margin the player's bars have, so the bar's soft edge never reaches the line.
 local SMALL_MANA_MASK_X, SMALL_MANA_MASK_Y = -27, 4.5
+-- Player's name and level. Retail level: the name starts 3 inside the health bar's end by the ring
+-- and is 96 wide, justified left (a long name, cut with "...", stops there); the level ends 5 inside
+-- the bar's other end. Otherwise the name is 116 wide, centered on the bar. Both keep clear of the
+-- ring, whatever the name's length and letters.
+local NAME_INSET, NAME_WIDTH, LEVEL_INSET, CENTERED_NAME_WIDTH = 3, 96, 5, 116
+-- How far the player's bars and their masks reach past their windows' far end, under the art's line
+-- (see Player).
+local PLAYER_HEALTH_REACH, PLAYER_MANA_REACH, PLAYER_MASK_X = 0.375, 0.25, -1.875
+-- Name and level stand on one line, their middles TEXT_ABOVE over the top of each frame's own
+-- health bar (the target's is half a unit higher than the player's, as its art): the same gap on
+-- both, measured side by side on screen.
+local TEXT_ABOVE = 7.5
 
 local owners = {} -- [power bar] = its unit frame
+local feedbackFills = {} -- [power loss and gain texture] = our fill on it
 
 ---------------------------------------------------------------------------------------------------
 -- Shared pieces
@@ -45,12 +59,8 @@ local function BarsLevel(health, mana)
 end
 
 local function ClassColor(unit)
-    if not ns.db.classColor or not unit then
+    if not ns.db.classColor then
         return
-    end
-    local online = UnitIsConnected(unit)
-    if Readable(online) and not online then
-        return -- offline: plain, so the client's grey shows
     end
     local isPlayer = UnitIsPlayer(unit)
     if not Readable(isPlayer) or not isPlayer then
@@ -60,14 +70,56 @@ local function ClassColor(unit)
     return Readable(class) and RAID_CLASS_COLORS[class]
 end
 
-local function Health(bar, family, unit)
+-- Health by reaction, as the client colors the name background (CheckFaction): grey when another
+-- player has tapped the mob, red hostile, orange unfriendly, yellow neutral, and the native green
+-- for friendly units. Each is a fill of its own, the native green bar with its hue turned (or
+-- greyed), so every color has that bar's shading and brightness: a tint can only darken, and the
+-- tintable fill is a 66% grey. The target's strip follows the same client update (UNIT_FACTION,
+-- a new target), and our layout runs after it.
+local REACTION_FILLS = { "-health-hostile", "-health-hostile", "-health-unfriendly", "-health-neutral" } -- by reaction
+ns.REACTION_FILLS = REACTION_FILLS -- for the wizard's pictures
+
+local function ReactionFill(unit)
+    if not ns.db.reactionColor then
+        return
+    end
+    local controlled, tapDenied = UnitPlayerControlled(unit), UnitIsTapDenied(unit)
+    if Readable(controlled) and Readable(tapDenied) and not controlled and tapDenied then
+        return "-health-tapped"
+    end
+    local reaction = UnitReaction(unit, "player")
+    return Readable(reaction) and REACTION_FILLS[reaction] or nil -- friendly (5 and up): the native green
+end
+
+-- The health fill's suffix and, for the class color, its tint. byReaction: the frame shows other
+-- units (target, focus and their targets). A player's class color, when on, comes before the
+-- reaction; an offline unit stays plain, so the client's grey shows.
+local function HealthLook(unit, byReaction)
+    if not unit then
+        return "-health"
+    end
+    local online = UnitIsConnected(unit)
+    if Readable(online) and not online then
+        return "-health"
+    end
     local color = ClassColor(unit)
-    Fill(bar, BAR .. family .. (color and "-health-status" or "-health"))
+    if color then
+        return "-health-status", color
+    end
+    return byReaction and ReactionFill(unit) or "-health"
+end
+
+-- Returns the fill it gave the bar.
+local function Health(bar, family, unit, byReaction)
+    local fill, color = HealthLook(unit, byReaction)
+    fill = BAR .. family .. fill
+    Fill(bar, fill)
     if color then
         bar:SetStatusBarColor(color.r, color.g, color.b)
     else
         bar:SetStatusBarColor(1, 1, 1)
     end
+    return fill
 end
 
 local function Power(bar, family, frame, unit)
@@ -77,7 +129,16 @@ local function Power(bar, family, frame, unit)
     end
     local _, token = UnitPowerType(unit)
     if Readable(token) then
-        Fill(bar, BAR .. family .. "-" .. (POWER[token] or "mana-status"))
+        local file = BAR .. family .. "-" .. (POWER[token] or "mana-status")
+        Fill(bar, file)
+        -- The player's power loss and gain animation draws the bar's own atlas (Forever's c60 bar,
+        -- shaped apart): our fill, so the part spent or gained is the bar's. Painted again only for
+        -- another power (the client's own atlas calls are caught by Paint), never mid-animation.
+        local feedback = bar.FeedbackFrame and bar.FeedbackFrame.BarTexture
+        if feedback and feedbackFills[feedback] ~= file then
+            feedbackFills[feedback] = file
+            Paint(feedback, file)
+        end
     end
 end
 
@@ -99,11 +160,28 @@ local function ListenToUnit(bar)
 end
 
 -- Heal prediction and absorb overlays stretch one fill over the bar; give them the white fill.
+-- A segment's window read without filtering: the client's own (its SquareMask atlas, filtered)
+-- blended its edge into the black around it, so the fill faded where it meets the health and the
+-- window's dark showed there, wider the wider the segment. Solid white, clamped to black around,
+-- read texel for texel: the fill shows whole up to the edge. The client still places the window.
+local crispWindows = {}
+
+local function WindowCrisp(mask)
+    if mask and not crispWindows[mask] then
+        crispWindows[mask] = true
+        mask:SetTexture("Interface\\Buttons\\WHITE8X8", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE", "NEAREST")
+    end
+end
+
 local function PredictionFills(bar, family)
     for _, key in ipairs(PREDICTION) do
         local segment = bar[key]
         if segment and segment.Fill then
             Paint(segment.Fill, BAR .. family .. "-health-status")
+            -- where placed, as the health fill: the segment's window (its FillMask) rounded alone to
+            -- the pixel grid left a thin gap between the health and a shield or heal
+            ns.Exact(segment.Fill, segment.FillMask, segment.TiledFillOverlay)
+            WindowCrisp(segment.FillMask)
         end
     end
 end
@@ -372,9 +450,20 @@ local function Player(frame, full)
         return
     end
     local unit = UnitOf(frame)
-    Health(health, "player", unit)
+    local healthFill = Health(health, "player", unit)
     Power(mana, "player", frame, unit)
     UpdatePvP(frame)
+    -- Midnight's red health-loss bar: the health bar's own fill tinted red (the native green, or the
+    -- tintable one under a class color, whichever the bar has now), under the health bar (its fill
+    -- keeps the client's draw layer), so only the part just lost shows, sliding out, shaded as the
+    -- bar it falls from. The client only shows, hides and fills it, never fades it: the option turns
+    -- it off through its alpha.
+    local loss = bars.PlayerFrameHealthBarAnimatedLoss
+    if loss then
+        Fill(loss, healthFill)
+        loss:SetStatusBarColor(1, 0, 0)
+        loss:SetAlpha(ns.db.lossAnimation and 1 or 0)
+    end
     if not full then
         return
     end
@@ -386,34 +475,47 @@ local function Player(frame, full)
     Paint(art.FrameFlash, "playerFlash", true)
     Paint(main.StatusTexture, "playerStatus", true)
     Paint(bars.HealthBarMask, "playerHealthMask", true)
+    -- Not rounded to the pixel grid (the client's own mana mask is not, this one is): rounded alone,
+    -- it moved the health's edge up to half a pixel over the art's line.
+    ns.Exact(bars.HealthBarMask)
     Paint(mana.ManaBarMask, "playerManaMask", true)
     PredictionFills(health, "player")
-    -- Midnight's red health-loss bar: its health fill tinted red, under the health bar (its fill
-    -- keeps the client's draw layer), so only the part just lost shows, sliding out. The client
-    -- only shows, hides and fills it, never fades it: the option turns it off through its alpha.
-    local loss = bars.PlayerFrameHealthBarAnimatedLoss
-    if loss then
-        Fill(loss, BAR .. "player-health")
-        loss:SetStatusBarColor(1, 0, 0)
-        loss:SetAlpha(ns.db.lossAnimation and 1 or 0)
+    -- The spell's cost to come, over the power bar: the client fills it with Forever's c60 status
+    -- art, a pixel short of our fill top and bottom; our tintable fill, colored by the client.
+    Paint(mana.ManaCostPredictionBar and mana.ManaCostPredictionBar.Fill, BAR .. "player-mana-status")
+    if mana.ManaCostPredictionBar then
+        ns.Exact(mana.ManaCostPredictionBar.Fill, mana.ManaCostPredictionBar.FillMask)
+        WindowCrisp(mana.ManaCostPredictionBar.FillMask)
     end
 
-    Place(bars, "TOPLEFT", main, "TOPLEFT", 85, -41, 124, 19)
-    Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, 124, 19)
-    Place(bars.HealthBarMask, "TOPLEFT", health, "TOPLEFT", -2, 6, 128, 32)
-    Place(mana, "TOPLEFT", main.ManaBarArea, "TOPLEFT", 85, -61, 124, 10)
-    Place(mana.ManaBarMask, "TOPLEFT", mana, "TOPLEFT", -2, 2, 128, 16)
+    -- The bars fill the art's windows, measured on it (the art centered on the 232x100 frame): health
+    -- from 40.5 under the frame's top, 20 tall, mana from 61.5, 10 tall, both 124 wide from the ring.
+    -- The masks open on exactly that (health's from 6 under its top, mana's from 3), so each fill
+    -- shows whole, its shaded edges against the lines, as on the target. At the far end the masks'
+    -- corner falls a quarter unit short of the art's line, where the window's dark showed: bars and
+    -- masks reach under it (composited on the art at 8x: no gap left, no fill over the line).
+    local left, top, width = 85, -40.5, 124 -- the windows, from the ring and the frame's top
+    Place(bars, "TOPLEFT", main, "TOPLEFT", left, top, width + PLAYER_HEALTH_REACH, 20)
+    Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, width + PLAYER_HEALTH_REACH, 20)
+    Place(bars.HealthBarMask, "TOPLEFT", health, "TOPLEFT", PLAYER_MASK_X, 6, 128, 32)
+    Place(mana, "TOPLEFT", main.ManaBarArea, "TOPLEFT", left, -61.5, width + PLAYER_MANA_REACH, 10)
+    Place(mana.ManaBarMask, "TOPLEFT", mana, "TOPLEFT", PLAYER_MASK_X, 3, 128, 16)
     Portrait(frame, art.PlayerPortrait, art.FrameTexture, -61.5, 0, 60)
     -- Glows on the art itself, where their lines meet the art's (offsets measured on the textures).
     Place(art.FrameFlash, "CENTER", art.FrameTexture, "CENTER", -2, 1)
     Place(main.StatusTexture, "CENTER", art.FrameTexture, "CENTER", -1.5, 1)
+    -- Name and level on one line, by their middles (TEXT_ABOVE over the health bar), whatever their
+    -- heights.
+    local textY = top + TEXT_ABOVE
     if RetailLevel() then
-        Place(PlayerName, "LEFT", main, "TOPLEFT", 88, -33, 96, nil, "LEFT")
+        Place(PlayerName, "LEFT", main, "TOPLEFT", left + NAME_INSET, textY, NAME_WIDTH, nil, "LEFT")
     else
-        Place(PlayerName, "BOTTOM", health, "TOP", 0, 2, 116, nil, "CENTER")
+        -- its middle TEXT_ABOVE over the bar: the name's box is 12 tall
+        Place(PlayerName, "BOTTOM", health, "TOP", -PLAYER_HEALTH_REACH / 2, TEXT_ABOVE - 6, CENTERED_NAME_WIDTH, nil,
+            "CENTER") -- centered on the window
     end
-    -- Name and level on one line, by their middles (8 above the health bar), whatever their heights.
-    Level(PlayerLevelText, main.LevelBackgroundCircle, nil, "RIGHT", main, "TOPLEFT", 204, -33, nil, nil, "RIGHT")
+    Level(PlayerLevelText, main.LevelBackgroundCircle, nil, "RIGHT", main, "TOPLEFT", left + width - LEVEL_INSET, textY, nil,
+        nil, "RIGHT")
     if contextual and contextual.AttackIcon and ns.Movable(contextual.AttackIcon) then
         contextual.AttackIcon:SetDrawLayer("OVERLAY", 2)
     end
@@ -432,8 +534,10 @@ local function Player(frame, full)
 
     -- The health text on the bar's container, as the client's own: Forever sets the bar's width from
     -- the max health loss, a secret in instances, and the mouse cannot be told over a secret place.
-    Text(frame, health, "health", bars)
-    Text(frame, mana, "power", mana)
+    -- Centered on the windows, not on the bars' parts under the line, and half a unit under each
+    -- bar's middle, where digits look centered (the font keeps room under them), as on the target.
+    Text(frame, health, "health", bars, PLAYER_HEALTH_REACH, nil, nil, 1)
+    Text(frame, mana, "power", mana, PLAYER_MANA_REACH, nil, nil, 1)
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -441,10 +545,15 @@ end
 -- cannot undo it, so an ordinary bar of ours draws the health, mirrored from the native one.
 ---------------------------------------------------------------------------------------------------
 local visuals = {}
-local TARGET_HEALTH_WIDTH = 126.5
+-- The target's health window is 126.5 wide; the bar reaches TARGET_REACH further left, under the
+-- line, where its mask's corner fell short of it (composited on the art at 8x: no gap left, no fill
+-- over the line). The mana bar and its mask too.
+local TARGET_REACH = 0.25
+local TARGET_HEALTH_WIDTH = 126.5 + TARGET_REACH
 
 -- Heal prediction and absorbs on that bar of ours, as the client draws them on the player's: its
--- colors on our HD fill, the raid frames' shield and absorb art, the glows when they overflow.
+-- colors on our HD fill, the shield's stripes tiled over it (its TotalAbsorbBar), the glows when
+-- they overflow.
 -- As SeamlessUnitframes (MIT): the client's calculator applies its own clamps (heals and absorbs
 -- stay inside the bar, heals and heal absorbs cancel out), and each value it gives, secret or
 -- not, goes straight to a bar; nothing is read or combined here. Each bar starts where the one
@@ -454,10 +563,10 @@ local PREDICTION_EVENTS = { "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_HEAL_PREDICTI
 
 local function PredictionColor(name, r, g, b)
     local color = _G[name]
-    if Readable(color) and type(color) == "table" and type(color.GetRGB) == "function" then
-        return color:GetRGB()
+    if Readable(color) and type(color) == "table" and type(color.GetRGBA) == "function" then
+        return color:GetRGBA() -- with its alpha, as the client tints its segments
     end
-    return r, g, b
+    return r, g, b, 1
 end
 
 local function ClampMode(calculator, setter, enum, value)
@@ -466,10 +575,10 @@ local function ClampMode(calculator, setter, enum, value)
     end
 end
 
-local function PredictionBar(visual, texture, reverse, r, g, b)
+local function PredictionBar(visual, texture, reverse, r, g, b, a)
     local bar = CreateFrame("StatusBar", nil, visual)
     bar:SetStatusBarTexture(texture)
-    bar:SetStatusBarColor(r, g, b)
+    bar:SetStatusBarColor(r, g, b, a)
     bar:GetStatusBarTexture():AddMaskTexture(visual.mask)
     ns.Exact(bar:GetStatusBarTexture())
     if reverse then
@@ -543,15 +652,24 @@ local function Prediction(visual)
     if type(calculator.SetIncomingHealOverflowPercent) == "function" then
         calculator:SetIncomingHealOverflowPercent(1)
     end
-    local fill = BAR .. "target-health-status"
+    -- Each bar of ours starts its fill's texture at its own left end, where the tintable fill is
+    -- darker (it darkens toward the health bar's left end): an even fill instead, the tintable one's
+    -- right part, where segments lie (after the health), as bright as the player's segments there.
+    local fill = BAR .. "target-health-flat"
     local prediction = { calculator = calculator }
-    -- (the color last: a call's three values only spread as the last argument)
+    -- (the color last: a call's values only spread as the last argument)
     prediction.mine = PredictionBar(visual, fill, false, PredictionColor("HEALTHBAR_MY_HEAL_PREDICTION_COLOR", 0, 0.83, 0.77))
     prediction.others = PredictionBar(visual, fill, false,
         PredictionColor("HEALTHBAR_OTHER_HEAL_PREDICTION_COLOR", 0, 0.63, 0.56))
-    prediction.absorb = PredictionBar(visual, "Interface\\RaidFrame\\Shield-Fill", false,
-        PredictionColor("HEALTHBAR_TOTAL_ABSORB_COLOR", 1, 1, 1))
-    prediction.healAbsorb = PredictionBar(visual, "Interface\\RaidFrame\\Absorb-Fill", true, -- eats health from its end
+    prediction.absorb = PredictionBar(visual, fill, false, PredictionColor("HEALTHBAR_TOTAL_ABSORB_COLOR", 1, 1, 1))
+    -- the shield's stripes, tiled over its fill as the client's own TotalAbsorbBar draws them
+    local stripes = prediction.absorb:CreateTexture(nil, "ARTWORK", nil, 1)
+    stripes:SetTexture("Interface\\RaidFrame\\Shield-Overlay", "REPEAT", "REPEAT")
+    stripes:SetHorizTile(true)
+    stripes:SetVertTile(true)
+    stripes:SetAllPoints(prediction.absorb:GetStatusBarTexture())
+    stripes:AddMaskTexture(visual.mask)
+    prediction.healAbsorb = PredictionBar(visual, fill, true, -- eats health from its end
         PredictionColor("HEALTHBAR_HEAL_ABSORB_COLOR", 1, 1, 1))
     Chain(prediction.others, prediction.mine:GetStatusBarTexture())
     Chain(prediction.absorb, prediction.others:GetStatusBarTexture())
@@ -587,6 +705,7 @@ local function Visual(frame, main, source)
         mask:SetTexture(data[1])
         mask:SetSize(data[2], data[3])
         mask:SetPoint("TOPLEFT", visual, "TOPLEFT", -1, 6)
+        ns.Exact(mask) -- where placed, as the fill and the art: rounded alone, it moved the bar's edge
         visual:GetStatusBarTexture():AddMaskTexture(mask)
         visual.mask = mask
         hooksecurefunc(source, "SetMinMaxValues", function(_, low, high)
@@ -612,7 +731,17 @@ local function Visual(frame, main, source)
     return visual
 end
 
-local TEXT_Y = 1 -- target and focus name and level, from the strip's middle
+-- The health bar's end by the ring, from the frame's left, and its top, from the frame's top (its
+-- bottom 10 under the middle of the 100 tall frame, 20 tall).
+local TARGET_BAR_RIGHT, TARGET_BAR_TOP = 149, -40
+-- Target's name and level, read left to right as in retail (Midnight's TargetFrame.xml): the level
+-- at the bar's far end, the name justified left from a fixed place after it, 90 wide (from the
+-- strip's right, -106 and 90 there), so a short name stays by the level and a long one, cut with
+-- "...", stops 8 inside the bar's end: no letter nor "..." reaches the ring. The target's art is not
+-- the player's mirrored to the pixel: its window's line is 1 further from the bar's end, so the
+-- level is too, keeping the player's distance to it (measured side by side on screen).
+local TARGET_NAME_X, TARGET_NAME_WIDTH = 51, 90
+local TARGET_LEVEL_INSET = LEVEL_INSET + 1
 
 local function Target(frame, full)
     local art, content = frame.TargetFrameContainer, frame.TargetFrameContent
@@ -624,7 +753,7 @@ local function Target(frame, full)
     end
     local unit = UnitOf(frame)
     local visual = Visual(frame, main, health)
-    Health(visual or health, "target", unit)
+    Health(visual or health, "target", unit, true)
     Power(mana, "target", frame, unit)
     UpdatePvP(frame)
     if not full then
@@ -648,13 +777,14 @@ local function Target(frame, full)
 
     -- Pixel-fitted on the HD art: each bar fills its window exactly, from the left border to the
     -- ring (half a unit wider on the left than the Beta geometry; the mana mask one unit wider on
-    -- the left, its cut at the ring unchanged). Measured at the art's 2x resolution.
-    local width = TARGET_HEALTH_WIDTH
-    Place(bars, "BOTTOMRIGHT", art, "LEFT", 149, -10, width, 20)
+    -- the left, its cut at the ring unchanged), and reaches TARGET_REACH further left, under the
+    -- line. Measured at the art's 2x resolution.
+    local right, width = TARGET_BAR_RIGHT, TARGET_HEALTH_WIDTH
+    Place(bars, "BOTTOMRIGHT", art, "LEFT", right, -10, width, 20)
     Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, width, 20)
     Place(bars.TempMaxHealthLoss, "TOPLEFT", bars, "TOPLEFT", 0, 0, width, 20)
-    Place(visual, "BOTTOMRIGHT", art, "LEFT", 149, -10, width, 20)
-    Place(mana, "TOPRIGHT", art, "LEFT", 157, -11, 134.5, 10)
+    Place(visual, "BOTTOMRIGHT", art, "LEFT", right, -10, width, 20)
+    Place(mana, "TOPRIGHT", art, "LEFT", 157, -11, 134.5 + TARGET_REACH, 10)
     Place(mana.ManaBarMask, "TOPLEFT", mana, "TOPLEFT", -62.5, 3, 260, 16) -- cuts the bar's end at the ring
     Portrait(frame, art.Portrait, art.FrameTexture, 61.75, 1.25, 56)
     Place(art.Flash, "CENTER", art.FrameTexture, "CENTER", 0.25, 1.5) -- on the art: lines on lines (measured)
@@ -663,15 +793,16 @@ local function Target(frame, full)
     if ns.Movable(main.ReputationColor) then -- the colored strip behind the name: alpha only, the
         main.ReputationColor:SetAlpha(ns.db.nameBackground and 1 or 0) -- name and level hang on it
     end
-    -- Name and level 1 above the strip's middle: at the player's height (17 above both frames'
-    -- middles, the same 232x100 frame), so side by side they line up.
+    -- Name and level as in retail (see TARGET_NAME_X).
+    local textY = TARGET_BAR_TOP + TEXT_ABOVE
+    local windowLeft = right - width + TARGET_REACH -- texts go by the window, not by the bar under the line
     if RetailLevel() then
-        Place(main.Name, "RIGHT", main.ReputationColor, "RIGHT", -6, TEXT_Y, 100, nil, "CENTER")
+        Place(main.Name, "LEFT", art, "TOPLEFT", TARGET_NAME_X, textY, TARGET_NAME_WIDTH, nil, "LEFT")
     else
-        Place(main.Name, "CENTER", main.ReputationColor, "CENTER", 0, TEXT_Y, 125, nil, "CENTER")
+        Place(main.Name, "CENTER", art, "TOPLEFT", (right + windowLeft) / 2, textY, CENTERED_NAME_WIDTH, nil, "CENTER")
     end
-    Level(main.LevelText, main.LevelBackgroundCircle, contextual and contextual.HighLevelTexture, "LEFT",
-        main.ReputationColor, "LEFT", 6, TEXT_Y, nil, nil, "LEFT")
+    Level(main.LevelText, main.LevelBackgroundCircle, contextual and contextual.HighLevelTexture, "LEFT", art,
+        "TOPLEFT", windowLeft + TARGET_LEVEL_INSET, textY, nil, nil, "LEFT")
     Place(bars.DeadText, "CENTER", shown, "CENTER", 0, 0)
     if bars.DeadText then -- our health text says it (dead, ghost, offline), as on every frame
         bars.DeadText:SetAlpha(0)
@@ -682,7 +813,9 @@ local function Target(frame, full)
 
     local level = BarsLevel(health, mana)
     PvP(frame, level, contextual and contextual.PvpBackgroundIcon, art.Portrait, 32.2, 2)
-    ns.Layer(frame, level, 1, art.Flash)
+    -- The combat glow stays where Midnight draws it, on the art but under the bars: its ring's wide
+    -- soft halo reaches into the windows by the ring, where the bars' fill covers it. Over the bars,
+    -- it laid a muddy red shadow on the fill there.
     ns.Layer(frame, level, 2, art.BossPortraitFrameTexture, main.Name, ShownLevel() and main.LevelText or nil,
         ns.db.level == "FOREVER" and main.LevelBackgroundCircle or nil, bars.DeadText, bars.UnconsciousText)
     ns.Layer(frame, level, 3, contextual, combo) -- skull, raid icon and combo points
@@ -690,8 +823,10 @@ local function Target(frame, full)
 
     local small = frame.smallSize -- Edit Mode's small focus: the client enlarges its own text
     local font = Readable(small) and small and "TextStatusBarTextLarge" or nil
-    Text(frame, health, "health", shown, nil, nil, font)
-    Text(frame, mana, "power", mana, 8, nil, font) -- the bar runs 8px past the health bar, under the ring
+    -- As on the player: each text half a unit under its bar's middle, where digits look centered (the
+    -- mana bar runs 8px past the health bar, under the ring).
+    Text(frame, health, "health", shown, nil, TARGET_REACH, font, 1)
+    Text(frame, mana, "power", mana, 8, TARGET_REACH, font, 1)
     UpdatePrediction(frame)
 end
 
@@ -706,7 +841,7 @@ local function Small(frame, full)
         return
     end
     local unit = UnitOf(frame)
-    Health(health, "small", unit)
+    Health(health, "small", unit, not pet)
     Power(mana, "small", frame, unit)
     if not full then
         return

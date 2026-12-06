@@ -300,6 +300,42 @@ local function NameLine(card, width, strip)
     Label(card, "GameFontNormalSmall", playerName, 0, PICTURE_Y + 2)
 end
 
+-- The health color choices: class color, reaction color and the caption's key.
+local HEALTH_COLORS = {
+    { false, false, "colorNormal" },
+    { true, false, "colorClass" },
+    { false, true, "colorReaction" },
+    { true, true, "BOTH" },
+}
+
+-- Health bars in a color choice's fills, as the frames draw them: the class color for a player;
+-- hostile, neutral and friendly (the native green) for the reaction. One each, stacked on the card.
+local function HealthColorPicture(card, width, class, reaction)
+    local bars = {} -- { file, tinted }
+    if class then
+        table.insert(bars, { BAR .. "target-health-status", true })
+    end
+    if reaction then
+        table.insert(bars, { BAR .. "target" .. ns.REACTION_FILLS[2] })
+        if not class then
+            table.insert(bars, { BAR .. "target" .. ns.REACTION_FILLS[4] })
+            table.insert(bars, { BAR .. "target-health" })
+        end
+    end
+    if #bars == 0 then
+        table.insert(bars, { BAR .. "target-health" })
+    end
+    local height = #bars == 1 and 14 or #bars == 2 and 8 or 6
+    local step = height + 3
+    for i, bar in ipairs(bars) do
+        local fill = Bar(card, width - 20, height, 0, PICTURE_Y + ((#bars + 1) / 2 - i) * step)
+        local texture = fill(bar[1], 0.75)
+        if bar[2] then
+            texture:SetVertexColor(ClassColor())
+        end
+    end
+end
+
 -- A health or power bar with its text in each mode.
 local function TextCard(file, values)
     return function(card, mode, width)
@@ -423,13 +459,18 @@ local function Build()
         text:SetPoint("CENTER", back, "CENTER")
         text:SetText(ns.Abbreviate(ns.EXAMPLE, style))
     end)
-    Choice(bars, L.rowClass, "classColor", NO_YES, { L.no, L.yes }, function(card, on, width)
-        local fill = Bar(card, width - 20, 14, 0, PICTURE_Y)
-        local health = fill(BAR .. (on and "player-health-status" or "player-health"), 0.75)
-        if on then
-            health:SetVertexColor(ClassColor())
-        end
-    end)
+    -- Health color: two settings in one row, class color (players) and reaction (other units).
+    local x, y, width = Row(bars, L.rowHealthColor, #HEALTH_COLORS)
+    for i, choice in ipairs(HEALTH_COLORS) do
+        local class, reaction = choice[1], choice[2]
+        local card = Card(bars, x(i), y, width, L[choice[3]], function()
+            ns.Set("classColor", class)
+            ns.Set("reactionColor", reaction)
+        end, function()
+            return ns.Get("classColor") == class and ns.Get("reactionColor") == reaction
+        end)
+        HealthColorPicture(card, width, class, reaction)
+    end
     Choice(bars, L.rowLoss, "lossAnimation", NO_YES, { L.no, L.yes }, function(card, on, width)
         local fill = Bar(card, width - 20, 14, 0, PICTURE_Y)
         if on then

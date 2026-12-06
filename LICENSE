@@ -29,7 +29,11 @@ Karl-Heinz Schneider (Copyright (c) 2022-2026 Karl-HeinzSchneider):
     HD (2x) frame borders, masks, the player corner piece and elite dragons.
   - SeamlessUnitframes (https://github.com/Karl-HeinzSchneider/WoW-SeamlessUI):
     bar fills, the player portrait mask and the combat glows.
-The addon icon (media/icon.tga) is composed from those same textures.
+The addon icon (media/icon.tga) is composed from those same textures, and
+some textures are retouched versions of them: the health fills colored by
+reaction (media/bars/*-health-hostile, -unfriendly, -neutral, -tapped), the
+even prediction fill (media/bars/target-health-flat) and the target's
+combat glow (media/target-flash.tga).
 The frame offsets in Frames.lua follow the WoW Forever client's pre-70425
 layout as restored by SeamlessUnitframes, and the target and focus heal
 prediction follows its approach. Both projects are distributed under
