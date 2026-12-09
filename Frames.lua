@@ -58,8 +58,9 @@ local function BarsLevel(health, mana)
     return math.max(health:GetFrameLevel(), mana:GetFrameLevel())
 end
 
-local function ClassColor(unit)
-    if not ns.db.classColor then
+local function ClassColor(unit, partyFrame)
+    local setting = partyFrame and "partyClassColor" or "classColor"
+    if not ns.db[setting] then
         return
     end
     local isPlayer = UnitIsPlayer(unit)
@@ -94,7 +95,7 @@ end
 -- The health fill's suffix and, for the class color, its tint. byReaction: the frame shows other
 -- units (target, focus and their targets). A player's class color, when on, comes before the
 -- reaction; an offline unit stays plain, so the client's grey shows.
-local function HealthLook(unit, byReaction)
+local function HealthLook(unit, byReaction, partyFrame)
     if not unit then
         return "-health"
     end
@@ -102,7 +103,7 @@ local function HealthLook(unit, byReaction)
     if Readable(online) and not online then
         return "-health"
     end
-    local color = ClassColor(unit)
+    local color = ClassColor(unit, partyFrame)
     if color then
         return "-health-status", color
     end
@@ -110,8 +111,8 @@ local function HealthLook(unit, byReaction)
 end
 
 -- Returns the fill it gave the bar.
-local function Health(bar, family, unit, byReaction)
-    local fill, color = HealthLook(unit, byReaction)
+local function Health(bar, family, unit, byReaction, partyFrame)
+    local fill, color = HealthLook(unit, byReaction, partyFrame)
     fill = BAR .. family .. fill
     Fill(bar, fill)
     if color then
@@ -404,7 +405,10 @@ local function PvP(frame, level, native, portrait, x, y, timer)
         end
         Place(icon, "CENTER", portrait, "CENTER", x, y)
         ns.Layer(frame, level, 3, icon) -- with the client's icons, as in Midnight: over the level
-        Place(timer, "TOP", icon, "BOTTOM", 0, 2)
+        if timer then
+            local above = ns.db.level == "FOREVER"
+            Place(timer, above and "BOTTOM" or "TOP", icon, above and "TOP" or "BOTTOM", 0, 2)
+        end
     else
         ns.Release(timer)
     end
@@ -1037,7 +1041,7 @@ local function Party(frame, full)
         return
     end
     local unit = UnitOf(frame)
-    Health(health, "small", unit)
+    Health(health, "small", unit, false, true)
     Power(mana, "small", frame, unit)
     if not full then
         return

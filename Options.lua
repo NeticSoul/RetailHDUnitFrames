@@ -15,6 +15,7 @@ local DEFAULTS = {
     level = "RETAIL",
     pvp = "RETAIL",
     classColor = false,
+    partyClassColor = true,
     reactionColor = false,
     lossAnimation = true,
     classIcons = false,
@@ -38,9 +39,17 @@ local CHOICES = {
 ns.CHOICES = CHOICES
 -- How much of the dark mode color goes into the frame art.
 local INTENSITY = { LOW = 0.6, MEDIUM = 0.8, HIGH = 0.9 }
--- Saved settings whose default changed: applied once to existing saves.
-local VERSION = 2
-local MIGRATIONS = { [2] = { hover = true, classColor = false } }
+-- Saved settings changes applied once to existing saves.
+local VERSION = 3
+local MIGRATIONS = {
+    [2] = function(db)
+        db.hover = true
+        db.classColor = false
+    end,
+    [3] = function(db)
+        db.partyClassColor = db.classColor == true
+    end,
+}
 
 local L = ns.L
 
@@ -105,11 +114,15 @@ local function Valid(key, value)
 end
 
 function ns.InitDB()
-    RetailHDUnitFramesDB = type(RetailHDUnitFramesDB) == "table" and RetailHDUnitFramesDB or {}
     local db = RetailHDUnitFramesDB
+    if type(db) ~= "table" then
+        db = { version = VERSION }
+        RetailHDUnitFramesDB = db
+    end
     for version = (tonumber(db.version) or 1) + 1, VERSION do
-        for key, value in pairs(MIGRATIONS[version] or {}) do
-            db[key] = value
+        local migrate = MIGRATIONS[version]
+        if migrate then
+            migrate(db)
         end
     end
     db.version = VERSION
@@ -151,6 +164,9 @@ end
 local function Relayout()
     ns.RefreshAll(true)
 end
+local function RefreshColors()
+    ns.RefreshAll(false)
+end
 local APPLY = {
     health = function()
         ns.UpdateTexts()
@@ -166,12 +182,9 @@ local APPLY = {
     end,
     level = Relayout,
     pvp = Relayout,
-    classColor = function()
-        ns.RefreshAll(false)
-    end,
-    reactionColor = function()
-        ns.RefreshAll(false)
-    end,
+    classColor = RefreshColors,
+    partyClassColor = RefreshColors,
+    reactionColor = RefreshColors,
     lossAnimation = Relayout,
     classIcons = function()
         ns.UpdatePortraits()
@@ -288,6 +301,7 @@ function ns.InitOptions()
     Dropdown("level")
     Dropdown("pvp")
     Checkbox("classIcons")
+    Checkbox("partyClassColor")
     Checkbox("classColor")
     Checkbox("reactionColor")
     Checkbox("lossAnimation")
