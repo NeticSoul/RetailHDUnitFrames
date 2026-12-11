@@ -592,6 +592,24 @@ local function StateLabel(unit)
     end
 end
 
+-- Writes a bar's numbers in a text mode (never "NONE") into its center, left and right strings; the
+-- wizard's previews use it too. The values may be secret: only formatted. percent: nil when the
+-- client has none to give, and the mode then shows the numbers.
+function ns.FormatText(center, left, right, mode, style, current, maximum, hasPercent, percent)
+    local number = ABBREVIATE[style] and "%s" or "%d"
+    if mode == "CURRENT" then
+        center:SetFormattedText(number, ns.Abbreviate(current, style))
+    elseif mode == "NUMERIC" or not hasPercent then
+        center:SetFormattedText(number .. " / " .. number,
+            ns.Abbreviate(current, style), ns.Abbreviate(maximum, style))
+    elseif mode == "PERCENT" then
+        center:SetFormattedText("%.0f%%", percent)
+    else
+        left:SetFormattedText("%.0f%%", percent)
+        right:SetFormattedText(number, ns.Abbreviate(current, style))
+    end
+end
+
 local function UpdateText(bar)
     local text = texts[bar]
     local kind = text.kind
@@ -617,17 +635,12 @@ local function UpdateText(bar)
             return
         end
     end
-    local style = ns.db.abbreviate
-    local number = ABBREVIATE[style] and "%s" or "%d"
-    if mode == "NUMERIC" or not HAS_PERCENT[kind] then
-        text.center:SetFormattedText(number .. " / " .. number,
-            ns.Abbreviate(current, style), ns.Abbreviate(maximum, style))
-    elseif mode == "PERCENT" then
-        text.center:SetFormattedText("%.0f%%", Percent(kind, unit))
-    else
-        text.left:SetFormattedText("%.0f%%", Percent(kind, unit))
-        text.right:SetFormattedText(number, ns.Abbreviate(current, style))
+    local percent
+    if (mode == "PERCENT" or mode == "BOTH") and HAS_PERCENT[kind] then
+        percent = Percent(kind, unit)
     end
+    ns.FormatText(text.center, text.left, text.right, mode, ns.db.abbreviate, current, maximum, HAS_PERCENT[kind],
+        percent)
 end
 
 local function SafeUpdateText(bar)

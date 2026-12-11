@@ -15,7 +15,7 @@
 ## Category-ruRU: Рамки юнитов
 ## Author: NeticSoul
 ## X-Copyright: Copyright (c) 2026 NeticSoul
-## Version: 1.1.1
+## Version: 1.1.2
 ## SavedVariables: RetailHDUnitFramesDB
 ## X-License: MIT
 
@@ -25,3 +25,4 @@ Core.lua
 Options.lua
 Wizard.lua
 Frames.lua
+Preview.lua

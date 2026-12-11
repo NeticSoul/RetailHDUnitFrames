@@ -15,6 +15,7 @@ local Paint, Fill, Place, Text, Readable = ns.Paint, ns.Fill, ns.Place, ns.Text,
 local BAR, PVP_ATLAS = ns.BAR, ns.PVP_ATLAS
 
 local POWER = { MANA = "mana", RAGE = "rage", ENERGY = "energy", FOCUS = "focus" }
+ns.POWER_FILLS = POWER -- for the wizard's previews
 local PREDICTION = { "MyHealPredictionBar", "OtherHealPredictionBar", "HealAbsorbBar", "TotalAbsorbBar" }
 local NATIVE_OVERLAYS = { "MyHealPredictionBar", "OtherHealPredictionBar", "HealAbsorbBar", "TotalAbsorbBar",
     "OverAbsorbGlow", "OverHealAbsorbGlow" }
@@ -42,6 +43,27 @@ local PLAYER_HEALTH_REACH, PLAYER_MANA_REACH, PLAYER_MASK_X = 0.375, 0.25, -1.87
 -- health bar (the target's is half a unit higher than the player's, as its art): the same gap on
 -- both, measured side by side on screen.
 local TEXT_ABOVE = 7.5
+
+-- Where the pieces go, shared with the wizard's previews (Preview.lua) so that they show the frames
+-- as they are drawn: the layouts below read their places from here (the target's and the party's
+-- are added with their own constants).
+local LAYOUT = {
+    nameInset = NAME_INSET,
+    nameWidth = NAME_WIDTH,
+    levelInset = LEVEL_INSET,
+    centeredNameWidth = CENTERED_NAME_WIDTH,
+    textAbove = TEXT_ABOVE,
+    player = {
+        left = 85, top = -40.5, width = 124, healthHeight = 20, manaTop = -61.5, manaHeight = 10, -- the bars' windows
+        healthReach = PLAYER_HEALTH_REACH, manaReach = PLAYER_MANA_REACH,
+        maskX = PLAYER_MASK_X, healthMaskY = 6, manaMaskY = 3,
+        portraitX = -61.5, portraitY = 0, portraitSize = 60, -- from the art's center, as the next ones
+        cornerX = -46.5, cornerY = -15.5,
+        statusX = -1.5, statusY = 1, -- the resting and combat glow
+        pvpX = -30.8, pvpY = 0, -- from the portrait's center
+    },
+}
+ns.Layout = LAYOUT
 
 local owners = {} -- [power bar] = its unit frame
 local feedbackFills = {} -- [power loss and gain texture] = our fill on it
@@ -436,9 +458,35 @@ local function Corner(frame, art, attack, level)
     end
     Paint(corner, "playerCorner", true)
     ns.Darken(corner)
-    Place(corner, "CENTER", art.FrameTexture, "CENTER", -46.5, -15.5)
+    Place(corner, "CENTER", art.FrameTexture, "CENTER", LAYOUT.player.cornerX, LAYOUT.player.cornerY)
     ns.Layer(frame, level, 2, corner)
 end
+
+---------------------------------------------------------------------------------------------------
+-- Resting: the client's Zzz (its flipbook frame over the portrait) and its glow, each turned off
+-- by an option. Only alpha: the client keeps showing, hiding and animating both. The glow is the
+-- same texture the client turns red in combat, and it pulses that texture's alpha every frame: it
+-- hangs on a frame of ours, whose alpha is the switch. The color tells the two apart, not the
+-- combat state: after the last swing the client leaves the red glow up while a mob still has you.
+---------------------------------------------------------------------------------------------------
+local restGlow -- our frame holding the glow
+
+local function UpdateRest()
+    local content = PlayerFrame and PlayerFrame.PlayerFrameContent
+    local contextual = content and content.PlayerFrameContentContextual
+    local zzz = contextual and contextual.PlayerRestLoop
+    if zzz then
+        zzz:SetAlpha(ns.db.restAnimation and 1 or 0)
+    end
+    local main = content and content.PlayerFrameContentMain
+    local status = main and main.StatusTexture
+    if restGlow and status then
+        local _, green = status:GetVertexColor() -- the client's: yellow at rest, red in combat
+        local combat = Readable(green) and green < 0.5
+        restGlow:SetAlpha((ns.db.restGlow or combat) and 1 or 0)
+    end
+end
+ns.UpdateRest = UpdateRest
 
 ---------------------------------------------------------------------------------------------------
 -- Player. In a vehicle the client switches to its vehicle art and the vehicle's unit: the frame
@@ -468,6 +516,7 @@ local function Player(frame, full)
         loss:SetStatusBarColor(1, 0, 0)
         loss:SetAlpha(ns.db.lossAnimation and 1 or 0)
     end
+    UpdateRest()
     if not full then
         return
     end
@@ -498,16 +547,17 @@ local function Player(frame, full)
     -- shows whole, its shaded edges against the lines, as on the target. At the far end the masks'
     -- corner falls a quarter unit short of the art's line, where the window's dark showed: bars and
     -- masks reach under it (composited on the art at 8x: no gap left, no fill over the line).
-    local left, top, width = 85, -40.5, 124 -- the windows, from the ring and the frame's top
-    Place(bars, "TOPLEFT", main, "TOPLEFT", left, top, width + PLAYER_HEALTH_REACH, 20)
-    Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, width + PLAYER_HEALTH_REACH, 20)
-    Place(bars.HealthBarMask, "TOPLEFT", health, "TOPLEFT", PLAYER_MASK_X, 6, 128, 32)
-    Place(mana, "TOPLEFT", main.ManaBarArea, "TOPLEFT", left, -61.5, width + PLAYER_MANA_REACH, 10)
-    Place(mana.ManaBarMask, "TOPLEFT", mana, "TOPLEFT", PLAYER_MASK_X, 3, 128, 16)
-    Portrait(frame, art.PlayerPortrait, art.FrameTexture, -61.5, 0, 60)
+    local P = LAYOUT.player -- the windows, from the ring and the frame's top
+    local left, top, width = P.left, P.top, P.width
+    Place(bars, "TOPLEFT", main, "TOPLEFT", left, top, width + PLAYER_HEALTH_REACH, P.healthHeight)
+    Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, width + PLAYER_HEALTH_REACH, P.healthHeight)
+    Place(bars.HealthBarMask, "TOPLEFT", health, "TOPLEFT", P.maskX, P.healthMaskY, 128, 32)
+    Place(mana, "TOPLEFT", main.ManaBarArea, "TOPLEFT", left, P.manaTop, width + PLAYER_MANA_REACH, P.manaHeight)
+    Place(mana.ManaBarMask, "TOPLEFT", mana, "TOPLEFT", P.maskX, P.manaMaskY, 128, 16)
+    Portrait(frame, art.PlayerPortrait, art.FrameTexture, P.portraitX, P.portraitY, P.portraitSize)
     -- Glows on the art itself, where their lines meet the art's (offsets measured on the textures).
     Place(art.FrameFlash, "CENTER", art.FrameTexture, "CENTER", -2, 1)
-    Place(main.StatusTexture, "CENTER", art.FrameTexture, "CENTER", -1.5, 1)
+    Place(main.StatusTexture, "CENTER", art.FrameTexture, "CENTER", P.statusX, P.statusY)
     -- Name and level on one line, by their middles (TEXT_ABOVE over the health bar), whatever their
     -- heights.
     local textY = top + TEXT_ABOVE
@@ -525,8 +575,18 @@ local function Player(frame, full)
     end
 
     local level = BarsLevel(health, mana)
-    PvP(frame, level, main.PvpBackgroundIcon, art.PlayerPortrait, -30.8, 0, PlayerPVPTimerText)
-    ns.Layer(frame, level, 1, art.FrameFlash, main.StatusTexture)
+    PvP(frame, level, main.PvpBackgroundIcon, art.PlayerPortrait, P.pvpX, P.pvpY, PlayerPVPTimerText)
+    ns.Layer(frame, level, 1, art.FrameFlash)
+    -- The status glow, at the same layer, on a frame of its own, to switch it off at rest.
+    if not InCombatLockdown() then
+        restGlow = restGlow or CreateFrame("Frame", nil, frame)
+        restGlow:SetAllPoints(frame)
+        restGlow:SetFrameLevel(level + 1)
+        if main.StatusTexture:GetParent() ~= restGlow then
+            main.StatusTexture:SetParent(restGlow)
+        end
+        UpdateRest()
+    end
     ns.Layer(frame, level, 2, ns.db.pvp == "FOREVER" and main.PvpBackgroundIcon or nil, PlayerPVPTimerText,
         PlayerName, ShownLevel() and PlayerLevelText or nil,
         ns.db.level == "FOREVER" and main.LevelBackgroundCircle or nil)
@@ -747,6 +807,15 @@ local TARGET_BAR_RIGHT, TARGET_BAR_TOP = 149, -40
 local TARGET_NAME_X, TARGET_NAME_WIDTH = 51, 90
 local TARGET_LEVEL_INSET = LEVEL_INSET + 1
 
+LAYOUT.target = {
+    right = TARGET_BAR_RIGHT, top = TARGET_BAR_TOP, width = TARGET_HEALTH_WIDTH, reach = TARGET_REACH,
+    manaRight = 157, manaTop = -11, manaWidth = 134.5 + TARGET_REACH, -- from the art's left
+    portraitX = 61.75, portraitY = 1.25, portraitSize = 56,
+    nameX = TARGET_NAME_X, nameWidth = TARGET_NAME_WIDTH, levelInset = TARGET_LEVEL_INSET,
+    pvpX = 32.2, pvpY = 2,
+    stripX = -75, stripY = -25, -- the name's colored background, from the frame's top right
+}
+
 local function Target(frame, full)
     local art, content = frame.TargetFrameContainer, frame.TargetFrameContent
     local main = content and content.TargetFrameContentMain
@@ -783,17 +852,18 @@ local function Target(frame, full)
     -- ring (half a unit wider on the left than the Beta geometry; the mana mask one unit wider on
     -- the left, its cut at the ring unchanged), and reaches TARGET_REACH further left, under the
     -- line. Measured at the art's 2x resolution.
+    local T = LAYOUT.target
     local right, width = TARGET_BAR_RIGHT, TARGET_HEALTH_WIDTH
     Place(bars, "BOTTOMRIGHT", art, "LEFT", right, -10, width, 20)
     Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, width, 20)
     Place(bars.TempMaxHealthLoss, "TOPLEFT", bars, "TOPLEFT", 0, 0, width, 20)
     Place(visual, "BOTTOMRIGHT", art, "LEFT", right, -10, width, 20)
-    Place(mana, "TOPRIGHT", art, "LEFT", 157, -11, 134.5 + TARGET_REACH, 10)
+    Place(mana, "TOPRIGHT", art, "LEFT", T.manaRight, T.manaTop, T.manaWidth, 10)
     Place(mana.ManaBarMask, "TOPLEFT", mana, "TOPLEFT", -62.5, 3, 260, 16) -- cuts the bar's end at the ring
-    Portrait(frame, art.Portrait, art.FrameTexture, 61.75, 1.25, 56)
+    Portrait(frame, art.Portrait, art.FrameTexture, T.portraitX, T.portraitY, T.portraitSize)
     Place(art.Flash, "CENTER", art.FrameTexture, "CENTER", 0.25, 1.5) -- on the art: lines on lines (measured)
     ns.Exact(art.FrameTexture, art.Flash, mana.ManaBarMask) -- not rounded apart to the pixel grid
-    Place(main.ReputationColor, "TOPRIGHT", main, "TOPRIGHT", -75, -25)
+    Place(main.ReputationColor, "TOPRIGHT", main, "TOPRIGHT", T.stripX, T.stripY)
     if ns.Movable(main.ReputationColor) then -- the colored strip behind the name: alpha only, the
         main.ReputationColor:SetAlpha(ns.db.nameBackground and 1 or 0) -- name and level hang on it
     end
@@ -816,7 +886,7 @@ local function Target(frame, full)
     Place(combo, "CENTER", art.Portrait, "CENTER", 0, 2) -- combo points on the portrait (Forever's Beta)
 
     local level = BarsLevel(health, mana)
-    PvP(frame, level, contextual and contextual.PvpBackgroundIcon, art.Portrait, 32.2, 2)
+    PvP(frame, level, contextual and contextual.PvpBackgroundIcon, art.Portrait, T.pvpX, T.pvpY)
     -- The combat glow stays where Midnight draws it, on the art but under the bars: its ring's wide
     -- soft halo reaches into the windows by the ring, where the bars' fill covers it. Over the bars,
     -- it laid a muddy red shadow on the fill there.
@@ -903,6 +973,15 @@ end
 -- "HIDDEN": parked.
 local PARTY_PVP_X = -30.8 * 37 / 60
 
+-- The member's frame with the HD art (HDParty), from its frame's top left unless said otherwise.
+LAYOUT.party = {
+    artX = 1 + PARTY_SHIFT_X, artY = -2 + PARTY_SHIFT_Y,
+    portraitX = -34.75, portraitY = 1.25, portraitSize = 37, -- from the art's center
+    nameX = 46 + PARTY_SHIFT_X, nameY = -6 + PARTY_SHIFT_Y, nameWidth = 57,
+    barsX = 45 - SMALL_EXTEND + PARTY_SHIFT_X, barsY = -18.5 + PARTY_SHIFT_Y, extend = SMALL_EXTEND,
+    manaMaskX = SMALL_MANA_MASK_X, manaMaskY = SMALL_MANA_MASK_Y,
+}
+
 local function PartyPvP(icon, portrait, overlay, shifted)
     if not icon or not portrait then
         return
@@ -976,17 +1055,17 @@ end
 -- on the left, as on the target's targets) in and out of combat. The glows hang by their corner, as
 -- Forever hangs them: its anchor then replaces ours, never adds to it.
 local function HDParty(frame, bars, health, mana, overlay, glow)
-    local x, y = PARTY_SHIFT_X, PARTY_SHIFT_Y
+    local x, y, P = PARTY_SHIFT_X, PARTY_SHIFT_Y, LAYOUT.party
     Art(frame.Texture, "small", frame.VehicleTexture)
-    Portrait(frame, frame.Portrait, frame.Texture, -34.75, 1.25, 37)
+    Portrait(frame, frame.Portrait, frame.Texture, P.portraitX, P.portraitY, P.portraitSize)
     Paint(frame.Flash, "smallFlash", true)
     Paint(overlay.Status, "smallStatus", true)
     Paint(glow, "smallFlash", true)
     Paint(bars.HealthBarMask, "smallHealthMask", true)
     Paint(mana.ManaBarMask, "smallManaMask", true)
 
-    Place(frame.Texture, "TOPLEFT", frame, "TOPLEFT", 1 + x, -2 + y)
-    Place(frame.Name, "TOPLEFT", frame, "TOPLEFT", 46 + x, -6 + y, 57)
+    Place(frame.Texture, "TOPLEFT", frame, "TOPLEFT", P.artX, P.artY)
+    Place(frame.Name, "TOPLEFT", frame, "TOPLEFT", P.nameX, P.nameY, P.nameWidth)
     for key, p in pairs(OVERLAY_ICONS) do
         Place(overlay[key], p[1], overlay, p[2], p[3] + x, p[4] + y)
     end
@@ -994,7 +1073,7 @@ local function HDParty(frame, bars, health, mana, overlay, glow)
     Place(frame.Flash, "TOPLEFT", frame.Texture, "TOPLEFT", 1.5, 0.5) -- measured on the art
     Place(glow, "TOPLEFT", frame.Texture, "TOPLEFT", 1.5, 0.5) -- where the Flash sits
     Place(overlay.Status, "TOPLEFT", frame.Texture, "TOPLEFT", 0, 1)
-    Place(bars, "TOPLEFT", frame, "TOPLEFT", 45 - SMALL_EXTEND + x, -18.5 + y, 70, 10) -- Forever's own
+    Place(bars, "TOPLEFT", frame, "TOPLEFT", P.barsX, P.barsY, 70, 10) -- Forever's own
     -- The health bar runs from the container's left to one unit past its right, by two anchors:
     -- Forever sets its width to the container's on every update (its max health loss), in combat too.
     Place(health, "TOPLEFT", bars, "TOPLEFT", 0, 0, nil, nil, nil, { "BOTTOMRIGHT", bars, "BOTTOMRIGHT", SMALL_EXTEND, 0 })
@@ -1164,6 +1243,7 @@ local function HookClient()
             ns.Refresh(PlayerFrame, true)
         end)
     end
+    Hook("PlayerFrame_UpdateStatus", UpdateRest) -- resting and combat change: the glow's switch
 end
 
 local events = CreateFrame("Frame")

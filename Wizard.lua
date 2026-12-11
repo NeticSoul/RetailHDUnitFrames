@@ -3,30 +3,22 @@
     Copyright (c) 2026 NeticSoul. Released under the MIT License (see LICENSE).
 
     The first-run wizard, shown once (and with /rhd wizard, the options' button or the minimap).
-    Every setting is a section: its title on the left (and which frames it is about, under it),
-    and a row of selectable picture cards that show what each choice looks like; a click sets it
-    through ns.Set, so the frames change at once. Built from plain frames and templates verified
-    in Forever.
+    Every setting is a section: its name, a line saying what it changes, and one card per choice
+    (always one chosen), each with the part of the frame it changes drawn as the frame will look
+    (Preview.lua). A click sets it through ns.Set, so the frames change at once. Built from plain
+    frames and templates verified in Forever.
 ]]
 local _, ns = ...
-local L, media, BAR = ns.L, ns.media, ns.BAR
+local L = ns.L
 
-local WIDTH, HEIGHT = 680, 500
-local INNER, PAGE_HEIGHT = WIDTH - 56, HEIGHT - 128 -- a page: between the header and the buttons
-local LABEL = 160 -- a section's title column; the cards take the rest of the width
-local AREA = INNER - LABEL - 16 -- the cards' width
-local CARD_WIDTH, CARD_HEIGHT, GAP = 210, 74, 8 -- the widest card
-local FOOTER = 22 -- the band at a card's foot, with its caption
-local SECTION = CARD_HEIGHT + 16 -- a section: its cards and a margin
-local ROW = SECTION + 8 -- sections apart, a discreet line between them
--- Which frames a section is about, where its name does not say it.
-local SCOPE = {
-    lossAnimation = "scopePlayer",
-    groupTab = "scopePlayer",
-    threat = "scopeTarget",
-    nameBackground = "scopeTarget",
-}
-local PICTURE_Y = (FOOTER) / 2 -- a card's picture: the middle of the card above its foot band
+local WIDTH, HEIGHT = 640, 510
+local MARGIN, HEAD, FOOT = 24, 46, 48 -- a page: between the title and the buttons
+local INNER = WIDTH - 2 * MARGIN
+local GAP, CARD_WIDTH = 8, 220 -- between cards, and the widest one
+local FOOTER = 20 -- the band at a card's foot, with its caption
+local HEADING, SPACING = 36, 10 -- a section's name and explanation; between sections
+-- How much bigger than the client's fonts: the page's title, a section's name and explanation.
+local TITLE_SIZE, NAME_SIZE, EXPLANATION_SIZE = 4, 2, 2
 local CHECK = "Interface\\Buttons\\UI-CheckBox-Check"
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local DISC = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
@@ -37,13 +29,31 @@ local BACKDROP = {
     insets = { left = 3, right = 3, top = 3, bottom = 3 },
 }
 local GOLD, LIGHT, GREY = { 1, 0.82, 0 }, { 0.8, 0.8, 0.8 }, { 0.35, 0.35, 0.35 }
-local HEALTH, POWER = { 1500, 2000 }, { 1200, 2000 } -- the pictures' values
 local NO_YES, SHOW_HIDE = { false, true }, { true, false }
-local BLACK = { 0, 0, 0 } -- the dark mode presets' color
+local EXAMPLE_COLOR = { 1, 0.15, 0.1 } -- the dark mode color shown before one is picked
+-- The parts of the frames the cards show: x, y (from the frame's top left, y down), width, height.
+local VIEW = {
+    full = { 4, 12, 213, 76 }, -- the player frame, with the PvP icon beside it
+    bars = { 84, 24, 134, 50 }, -- name and bars
+    viewer = { 16, 13, 201, 74 }, -- the player frame, large
+    target = { 18, 14, 198, 72 },
+    ownBars = { 84, 39, 128, 34 },
+    targetBars = { 21, 39, 125, 34 },
+    targetHealth = { 21, 39, 125, 22 },
+    partyBars = { 49, 18, 72, 22 },
+    level = { RETAIL = { 84, 24, 134, 28 }, FOREVER = { 6, 16, 82, 80 }, HIDDEN = { 12, 12, 206, 76 } },
+    pvp = { 0, 15, 86, 72 }, -- the portrait and the icon on its ring
+    portrait = { 21, 17, 66, 66 },
+    group = { 84, 6, 134, 48 }, -- the tab above the name
+    threat = { 24, 4, 130, 42 }, -- the percentage over the target's name, close
+    nameBackground = { 24, 22, 132, 28 },
+    zzz = { 22, 0, 67, 80 }, -- the portrait, with the Zzz
+    glow = { 18, 8, 112, 78 },
+    ring = { 18, 12, 104, 76 }, -- the portrait's ring and the start of the bars
+}
 
 local wizard, header, step, backButton, nextButton, current
 local pages, dots, refreshers = {}, {}, {}
-local playerName, playerLevel, playerFaction
 
 local function Refresh()
     for _, refresh in ipairs(refreshers) do
@@ -54,14 +64,10 @@ end
 ---------------------------------------------------------------------------------------------------
 -- Pictures
 ---------------------------------------------------------------------------------------------------
--- A texture centered at x, y on parent: a media key, a file, or nil (the caller fills it).
+-- A texture centered at x, y on parent: a file, or nil (the caller fills it).
 local function Picture(parent, file, width, height, x, y, layer, sublevel)
     local texture = parent:CreateTexture(nil, layer or "ARTWORK", nil, sublevel)
-    local art = media[file]
-    if art then
-        texture:SetTexture(art[1])
-        texture:SetTexCoord(art[4], art[5], art[6], art[7])
-    elseif file then
+    if file then
         texture:SetTexture(file)
     end
     texture:SetSize(width, height)
@@ -76,127 +82,88 @@ local function Label(parent, template, text, x, y, point, relativePoint)
     return label
 end
 
-local function Mask(parent, file, width, height, x, y, ...)
-    local mask = parent:CreateMaskTexture()
-    mask:SetTexture(file, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    mask:SetSize(width, height)
-    mask:SetPoint("CENTER", x, y)
-    for i = 1, select("#", ...) do
-        select(i, ...):AddMaskTexture(mask)
-    end
+-- The label's own font, larger (the client picks it by language).
+local function Bigger(label, extra)
+    local font, size, flags = label:GetFont()
+    label:SetFont(font, size + extra, flags)
+    return label
 end
 
-local function Portrait(parent, size, x, y, mask, layer)
-    local portrait = Picture(parent, nil, size, size, x, y, layer)
-    SetPortraitTexture(portrait, "player")
-    Mask(parent, mask or DISC, size, size, x, y, portrait)
+-- A preview of the frames (see ns.NewPreview), drawn again on every change.
+local function Preview(parent, kind, view, width, height, set, state)
+    local preview = ns.NewPreview(parent, kind, view, width, height, set, state)
+    table.insert(refreshers, function()
+        if preview:IsVisible() then -- the page shown: the color picker calls this as it is dragged
+            preview:Update()
+        end
+    end)
+    return preview
 end
 
--- A bar with a dark back and a thin edge, or bare (on the frame art, which has its own back).
--- Returns Fill(file, value, sublevel), which draws a fill cut at value (0 to 1) as a status bar
--- does, and the back.
-local function Bar(parent, width, height, x, y, bare)
-    local back = Picture(parent, nil, width, height, x, y, "ARTWORK", -2)
-    back:SetColorTexture(0.05, 0.05, 0.05, bare and 0 or 1)
-    if not bare then
-        Picture(parent, nil, width + 2, height + 2, x, y, "ARTWORK", -3):SetColorTexture(0.3, 0.3, 0.3)
-    end
-    local function Fill(file, value, sublevel)
-        local fill = parent:CreateTexture(nil, "ARTWORK", nil, sublevel or 0)
-        fill:SetTexture(file)
-        fill:SetTexCoord(0, value, 0, 1)
-        fill:SetSize(width * value, height)
-        fill:SetPoint("LEFT", back, "LEFT")
-        return fill
-    end
-    return Fill, back
+-- The preview of a card, filling the room above its caption.
+local function Picturing(card, kind, view, set, state)
+    local preview = Preview(card, kind, view, card.width - 8, card.height - FOOTER - 6, set, state)
+    preview:SetPoint("CENTER", card, "CENTER", 0, FOOTER / 2)
+    return preview
 end
 
--- A bar's text in each mode, formatted as the frames do it.
-local function BarText(parent, back, mode, values)
-    local value, maximum = values[1], values[2]
-    local percent = ("%d%%"):format(value * 100 / maximum)
-    local function Text(point, x, shown)
-        local text = parent:CreateFontString(nil, "OVERLAY", ns.FONT)
-        text:SetPoint(point, back, point, x, 0)
-        text:SetText(shown)
-    end
-    if mode == "NUMERIC" then
-        Text("CENTER", 0, ("%d / %d"):format(value, maximum))
-    elseif mode == "PERCENT" then
-        Text("CENTER", 0, percent)
-    elseif mode == "BOTH" then
-        Text("LEFT", 3, percent)
-        Text("RIGHT", -3, value)
-    end
-end
-
--- The player's Midnight PvP icon, sized for a portrait of size (the frames' is 60).
-local function PvPIcon(parent, size, x, y)
-    local atlas = ns.PVP_ATLAS:format(playerFaction)
-    local info = C_Texture.GetAtlasInfo(atlas)
-    if info then
-        local icon = Picture(parent, nil, info.width * size / 60, info.height * size / 60, x, y, "OVERLAY")
-        icon:SetAtlas(atlas)
-    end
-end
-
--- Forever's own look: the atlas of one of the client's player frame regions, when readable.
-local function Copy(texture, key)
-    local content = PlayerFrame and PlayerFrame.PlayerFrameContent
-    local main = content and content.PlayerFrameContentMain
-    local region = main and main[key]
-    local atlas = region and region:GetAtlas()
-    if ns.Readable(atlas) and atlas and atlas ~= "" then
-        texture:SetAtlas(atlas)
-        return true
-    end
-end
-
-local function ClassColor()
-    local _, class = UnitClass("player")
-    local color = ns.Readable(class) and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
-    if color then
-        return color.r, color.g, color.b
-    end
-    return 1, 1, 1
-end
-
--- The player frame as a picture, in the addon's own layout (offsets from the art's center), on a
--- frame of its own so any scale keeps it whole. full adds the name, level, PvP icon and texts.
--- Returns the art and the corner, for dark mode.
-local function Sample(parent, scale, x, y, full)
-    local sample = CreateFrame("Frame", nil, parent)
-    sample:SetSize(198, 71)
-    sample:SetScale(scale)
-    sample:SetPoint("CENTER", x / scale, y / scale)
-    Portrait(sample, 60, -61.5, 0, media.playerPortraitMask[1], "BACKGROUND")
-    local art = Picture(sample, "player", 198, 71, 0, 0, "BORDER")
-    local corner = Picture(sample, "playerCorner", 22, 22, -46.5, -15.5, "OVERLAY")
-    local health, healthBack = Bar(sample, 124, 19, 31, -0.5, true)
-    local mana, manaBack = Bar(sample, 124, 10, 31, -16, true)
-    Mask(sample, media.playerHealthMask[1], 128, 32, 31, -1, health(BAR .. "player-health", HEALTH[1] / HEALTH[2]))
-    Mask(sample, media.playerManaMask[1], 128, 16, 31, -17, mana(BAR .. "player-mana", POWER[1] / POWER[2]))
-    if full then
-        Label(sample, "GameFontNormalSmall", playerName, -28, 23, "TOPLEFT")
-        Label(sample, "GameFontNormalSmall", playerLevel, 88, 23, "TOPRIGHT")
-        PvPIcon(sample, 60, -92.3, 0)
-        BarText(sample, healthBack, "BOTH", HEALTH)
-        BarText(sample, manaBack, "BOTH", POWER)
-    end
-    return art, corner
+-- A light scene behind a card's preview, as over the game world: dark art on the black card could
+-- not be seen.
+local function Scene(card)
+    Picture(card, nil, card.width - 10, card.height - FOOTER - 6, 0, FOOTER / 2, "BORDER", -8)
+        :SetColorTexture(0.5, 0.52, 0.45)
 end
 
 ---------------------------------------------------------------------------------------------------
 -- Cards
 ---------------------------------------------------------------------------------------------------
--- A selectable card: its picture on top, its caption in a band at its foot. The chosen one
--- (isSelected) has a gold edge and a check mark; the card under the mouse a lighter edge.
-local function Card(parent, x, y, width, caption, onClick, isSelected)
+-- A button with a backdrop that chooses something: gold edge and text while chosen (isSelected, and
+-- its check mark, if any), a lighter edge under the mouse.
+local function Selectable(button, label, check, onClick, isSelected)
+    local over = false
+    local function Paint()
+        local selected = isSelected and isSelected()
+        local edge, text = selected and GOLD or over and LIGHT or GREY, selected and GOLD or LIGHT
+        button:SetBackdropBorderColor(edge[1], edge[2], edge[3])
+        if selected then
+            button:SetBackdropColor(0.22, 0.17, 0.02, 0.9)
+        else
+            button:SetBackdropColor(0.04, 0.04, 0.05, 0.9)
+        end
+        if label then
+            label:SetTextColor(text[1], text[2], text[3])
+        end
+        if check then
+            check:SetShown(selected and true or false)
+        end
+    end
+    button:SetScript("OnEnter", function()
+        over = true
+        Paint()
+    end)
+    button:SetScript("OnLeave", function()
+        over = false
+        Paint()
+    end)
+    button:SetScript("OnClick", function()
+        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+        onClick()
+        Refresh()
+    end)
+    table.insert(refreshers, Paint)
+end
+
+-- A selectable card: its picture on top, its caption in a band at its foot, a check mark when
+-- chosen.
+local function Card(parent, x, y, width, height, caption, onClick, isSelected)
     local card = CreateFrame("Button", nil, parent, "BackdropTemplate")
-    card:SetSize(width, CARD_HEIGHT)
+    card.width, card.height = width, height
+    card:SetSize(width, height)
     card:SetPoint("TOPLEFT", x, y)
     card:SetBackdrop(BACKDROP)
+    local above = CreateFrame("Frame", nil, card) -- over the preview
+    above:SetAllPoints(card)
+    above:SetFrameLevel(card:GetFrameLevel() + 20)
     local band = card:CreateTexture(nil, "BORDER", nil, 1)
     band:SetColorTexture(0, 0, 0, 0.4)
     band:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 3, 3)
@@ -207,139 +174,170 @@ local function Card(parent, x, y, width, caption, onClick, isSelected)
     seam:SetPoint("BOTTOMLEFT", band, "TOPLEFT")
     seam:SetPoint("BOTTOMRIGHT", band, "TOPRIGHT")
     seam:SetHeight(1)
-    local label = Label(card, "GameFontHighlightSmall", caption, 0, FOOTER / 2 - CARD_HEIGHT / 2)
-    local check = Picture(card, CHECK, 16, 16, width / 2 - 10, CARD_HEIGHT / 2 - 10, "OVERLAY", 7) -- in the corner
-    local over = false
-    local function Paint()
-        local selected = isSelected and isSelected()
-        local edge, text = selected and GOLD or over and LIGHT or GREY, selected and GOLD or LIGHT
-        card:SetBackdropBorderColor(edge[1], edge[2], edge[3])
-        if selected then
-            card:SetBackdropColor(0.22, 0.17, 0.02, 0.9)
-        else
-            card:SetBackdropColor(0.04, 0.04, 0.05, 0.9)
-        end
-        label:SetTextColor(text[1], text[2], text[3])
-        check:SetShown(selected and true or false)
-    end
-    card:SetScript("OnEnter", function()
-        over = true
-        Paint()
-    end)
-    card:SetScript("OnLeave", function()
-        over = false
-        Paint()
-    end)
-    card:SetScript("OnClick", function()
-        PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
-        onClick()
-        Refresh()
-    end)
-    table.insert(refreshers, Paint)
+    local label = Label(above, "GameFontHighlightSmall", caption, 0, FOOTER / 2 - height / 2)
+    local check = Picture(above, CHECK, 14, 14, width / 2 - 11, FOOTER / 2 - height / 2, "OVERLAY", 7) -- beside it
+    Selectable(card, label, check, onClick, isSelected)
     return card
 end
 
--- A discreet line on a page (separators), from x, y with that size.
-local function Line(page, x, y, width, height)
-    local line = page:CreateTexture(nil, "BACKGROUND")
-    line:SetColorTexture(1, 1, 1, 0.08)
-    line:SetSize(width, height)
-    line:SetPoint("TOPLEFT", page, "TOPLEFT", x, y)
+---------------------------------------------------------------------------------------------------
+-- Sections
+---------------------------------------------------------------------------------------------------
+-- The name of the next section of a page and what it changes, under it, with a discreet line
+-- between sections. Returns where its content starts, down from the page's top.
+local function Heading(page, title, explanation)
+    local body, y = page.body, page.used
+    if y > 0 then
+        local line = body:CreateTexture(nil, "BACKGROUND")
+        line:SetColorTexture(1, 1, 1, 0.08)
+        line:SetSize(INNER, 1)
+        line:SetPoint("TOPLEFT", 0, -(y + SPACING / 2))
+        y = y + SPACING
+    end
+    Bigger(Label(body, "GameFontNormal", title, 2, -y, "TOPLEFT", "TOPLEFT"), NAME_SIZE)
+    local line = Bigger(Label(body, "GameFontHighlightSmall", explanation, 2, -(y + 18), "TOPLEFT", "TOPLEFT"),
+        EXPLANATION_SIZE)
+    line:SetTextColor(0.65, 0.65, 0.65)
+    return y + HEADING
 end
 
--- The next section of a page: its title on the left, which frames it is about right under it,
--- and count cards centered on the rest; discreet lines between sections and before the cards.
--- Returns the x of card i, the cards' y and their width.
-local function Row(page, title, count, scope)
-    local y = page.y
-    page.y = y - ROW
-    if y < page.top then
-        Line(page, 0, y + (ROW - SECTION) / 2, INNER, 1)
-    end
-    Line(page, LABEL + 6, y - 10, 1, SECTION - 20)
-    local middle = y - SECTION / 2
-    local name = Label(page, "GameFontNormalLarge", title, 8, middle + (scope and 1 or 0),
-        scope and "BOTTOMLEFT" or "LEFT", "TOPLEFT")
-    name:SetWidth(LABEL - 12)
-    name:SetJustifyH("LEFT")
-    if scope then
-        local under = Label(page, "GameFontHighlightSmall", scope, 8, middle - 3, "TOPLEFT", "TOPLEFT")
-        under:SetTextColor(0.62, 0.62, 0.62)
-    end
-    local width = math.min(CARD_WIDTH, (AREA - (count - 1) * GAP) / count)
-    local left = INNER - AREA + (AREA - count * width - (count - 1) * GAP) / 2
-    return function(i)
-        return left + (i - 1) * (width + GAP)
-    end, y - (SECTION - CARD_HEIGHT) / 2, width
+local function Fill(page, used)
+    page.used = used
+    page.body:SetHeight(used)
 end
 
--- A setting as a section of cards, one per value. draw(card, value, width) draws each picture;
--- isSelected(value) tells the chosen one (by default, the saved value).
-local function Choice(page, title, key, values, captions, draw, isSelected)
-    local x, y, width = Row(page, title, #values, SCOPE[key] and L[SCOPE[key]])
+-- The next section of a page: its heading and count cards of that height centered below. Returns
+-- the card maker: Make(i, caption, onClick, isSelected).
+local function Section(page, title, explanation, count, height)
+    local y = Heading(page, title, explanation)
+    Fill(page, y + height)
+    local width = math.min(CARD_WIDTH, (INNER - (count - 1) * GAP) / count)
+    local left = (INNER - count * width - (count - 1) * GAP) / 2
+    return function(i, caption, onClick, isSelected)
+        return Card(page.body, left + (i - 1) * (width + GAP), -y, width, height, caption, onClick, isSelected)
+    end
+end
+
+-- A setting as a section, one card per value. draw(card, value) draws each picture.
+local function Choice(page, key, title, explanation, height, values, captions, draw)
+    local Make = Section(page, title, explanation, #values, height)
     for i, value in ipairs(values) do
-        local caption = captions and captions[i] or L[key .. value] or L[value]
-        draw(Card(page, x(i), y, width, caption, function()
+        draw(Make(i, captions and captions[i] or L[key .. value] or L[value], function()
             ns.Set(key, value)
         end, function()
-            if isSelected then
-                return isSelected(value)
-            end
             return ns.Get(key) == value
-        end), value, width)
+        end), value)
     end
 end
 
--- A name over a health bar, as on the frames; strip: the target's colored name background.
-local function NameLine(card, width, strip)
-    local fill = Bar(card, width - 36, 12, 0, PICTURE_Y - 10)
-    fill(BAR .. "player-health", 0.75)
-    if strip then
-        Picture(card, "targetType", width - 36, 15, 0, PICTURE_Y + 3, "ARTWORK", -4):SetVertexColor(0.9, 0.1, 0.1)
-    end
-    Label(card, "GameFontNormalSmall", playerName, 0, PICTURE_Y + 2)
+---------------------------------------------------------------------------------------------------
+-- A viewer of your frame on top of a page, as it will look, and choices under it as plain buttons.
+---------------------------------------------------------------------------------------------------
+local OPTIONS, OPTION_HEIGHT = 5, 30 -- buttons across a row
+
+-- The viewer at the top of a page: your frame in the saved settings, with set and state as in
+-- ns.NewPreview.
+local function Viewer(page, height, set, state)
+    local box = CreateFrame("Frame", nil, page.body, "BackdropTemplate")
+    box:SetSize(INNER, height)
+    box:SetPoint("TOPLEFT", 0, -page.used)
+    box:SetBackdrop(BACKDROP)
+    box:SetBackdropColor(0, 0, 0, 0.6)
+    box:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.5)
+    local preview = Preview(box, "player", VIEW.viewer, INNER - 12, height - 12, set, state)
+    preview:SetPoint("CENTER")
+    Fill(page, page.used + height)
+    return preview
 end
 
--- Each health color toggle, its caption and the bar family used to preview class color.
-local HEALTH_COLORS = {
-    { "partyClassColor", "colorParty", "small" },
-    { "classColor", "colorOther", "target" },
-    { "reactionColor", "colorReaction" },
-}
-
-local function HealthColorPicture(card, width, family)
-    if family then
-        local fill = Bar(card, width - 20, 14, 0, PICTURE_Y)
-        fill(BAR .. family .. "-health-status", 0.75):SetVertexColor(ClassColor())
-        return
-    end
-    local reactions = { ns.REACTION_FILLS[2], ns.REACTION_FILLS[4], "-health" }
-    for i, suffix in ipairs(reactions) do
-        local fill = Bar(card, width - 20, 6, 0, PICTURE_Y + (2 - i) * 9)
-        fill(BAR .. "target" .. suffix, 0.75)
+-- A setting as a heading and a row of text buttons, one per value. onPick(value) after a click.
+local function Options(page, key, title, explanation, values, captions, onPick)
+    local y = Heading(page, title, explanation)
+    Fill(page, y + OPTION_HEIGHT)
+    local width = (INNER - (OPTIONS - 1) * GAP) / OPTIONS
+    for i, value in ipairs(values) do
+        local button = CreateFrame("Button", nil, page.body, "BackdropTemplate")
+        button:SetSize(width, OPTION_HEIGHT)
+        button:SetPoint("TOPLEFT", (i - 1) * (width + GAP), -y)
+        button:SetBackdrop(BACKDROP)
+        local label = Label(button, "GameFontHighlightSmall", captions and captions[i] or L[key .. value] or L[value])
+        label:SetWidth(width - 8)
+        Selectable(button, label, nil, function()
+            ns.Set(key, value)
+            if onPick then
+                onPick(value)
+            end
+        end, function()
+            return ns.Get(key) == value
+        end)
     end
 end
 
--- A health or power bar with its text in each mode.
-local function TextCard(file, values)
-    return function(card, mode, width)
-        local fill, back = Bar(card, width - 20, 14, 0, PICTURE_Y)
-        fill(file, values[1] / values[2])
-        BarText(card, back, mode, values)
+---------------------------------------------------------------------------------------------------
+-- Health color: three questions of their own, each answered with the normal green or the other
+-- color, over the frames it is about.
+---------------------------------------------------------------------------------------------------
+-- A class other than the player's, from these.
+local function OtherClass(...)
+    local _, own = UnitClass("player")
+    for i = 1, select("#", ...) do
+        local class = select(i, ...)
+        if not ns.Readable(own) or class ~= own then
+            return class
+        end
+    end
+end
+
+local function ClassName(class)
+    return LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[class] or class
+end
+
+-- Your frame beside a player you target.
+local function YouAndTarget(card, on)
+    local half, side = (card.width - 20) / 2, card.width / 4
+    local set = { classColor = on, hover = true } -- bars alone: no numbers over the color
+    local class = OtherClass("WARLOCK", "DRUID")
+    Label(card, "GameFontHighlightSmall", L.yourFrame, -side, card.height / 2 - 12)
+    Label(card, "GameFontHighlightSmall", L.otherTarget, side, card.height / 2 - 12)
+    Preview(card, "player", VIEW.ownBars, half, 36, set):SetPoint("CENTER", -side, 1)
+    Preview(card, "target", VIEW.targetBars, half, 36, set, { friend = true, class = class })
+        :SetPoint("CENTER", side, 1)
+end
+
+-- Three members of a group.
+local function Members(card, on)
+    local third = (card.width - 16) / 3
+    for i, class in ipairs({ "MAGE", "WARLOCK", "DRUID" }) do
+        local x = (i - 2) * third
+        Label(card, "GameFontHighlightSmall", ClassName(class), x, card.height / 2 - 12)
+        Preview(card, "party", VIEW.partyBars, third - 6, 26, { partyClassColor = on, hover = true },
+            { class = class }):SetPoint("CENTER", x, 1)
+    end
+end
+
+-- A hostile, a neutral and a friendly target.
+local function Attitudes(card, on)
+    for i, attitude in ipairs({ "hostile", "neutral", "friendly" }) do
+        local y = card.height / 2 - 17 - (i - 1) * 24
+        local name = L["example" .. attitude:sub(1, 1):upper() .. attitude:sub(2)]
+        Label(card, "GameFontHighlightSmall", name, 8, y, "LEFT", "LEFT")
+        Preview(card, "target", VIEW.targetHealth, card.width - 100, 22, { reactionColor = on, hover = true },
+            { attitude = attitude }):SetPoint("RIGHT", card, "RIGHT", -8, y)
     end
 end
 
 ---------------------------------------------------------------------------------------------------
 -- Pages
 ---------------------------------------------------------------------------------------------------
--- rows: how many rows of cards, centered on the page.
-local function Page(title, rows)
+-- body: the sections, centered on the page whatever their number and height.
+local function Page(title)
     local page = CreateFrame("Frame", nil, wizard)
-    page:SetPoint("TOPLEFT", 28, -76)
-    page:SetPoint("BOTTOMRIGHT", -28, 52)
-    page.title = title
-    page.y = -math.floor((PAGE_HEIGHT - rows * ROW + (rows > 0 and ROW - SECTION or 0)) / 2)
-    page.top = page.y -- the first section has no line above it
+    page:SetPoint("TOPLEFT", MARGIN, -HEAD)
+    page:SetPoint("BOTTOMRIGHT", -MARGIN, FOOT)
+    page.title, page.used = title, 0
+    page.body = CreateFrame("Frame", nil, page)
+    page.body:SetSize(INNER, 1)
+    page.body:SetPoint("CENTER")
     table.insert(pages, page)
     return page
 end
@@ -354,7 +352,8 @@ local function ShowPage(index)
     header:SetText(pages[index].title)
     step:SetText(L.wizardStep:format(index, #pages))
     backButton:SetShown(index > 1)
-    nextButton:SetText(index == 1 and L.wizardStart or index == #pages and L.wizardFinish or L.wizardNext)
+    nextButton:SetShown(index > 1) -- the first page has its own button, in the middle
+    nextButton:SetText(index == #pages and L.wizardFinish or L.wizardNext)
     Refresh()
 end
 
@@ -363,21 +362,31 @@ local function Finish()
     wizard:Hide()
 end
 
-local function Button(text, point, x, onClick)
-    local button = CreateFrame("Button", nil, wizard, "UIPanelButtonTemplate")
-    button:SetSize(120, 26)
-    button:SetPoint(point, x, 20)
+local function Button(parent, text, width, height, onClick)
+    local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    button:SetSize(width, height)
     button:SetText(text)
     button:SetScript("OnClick", onClick)
     return button
 end
 
-local function Build()
-    local name, level, faction = UnitName("player"), UnitLevel("player"), UnitFactionGroup("player")
-    playerName = ns.Readable(name) and name or ""
-    playerLevel = ns.Readable(level) and level or ""
-    playerFaction = (faction == "Alliance" or faction == "Horde") and faction or "FFA"
+-- A tile of the last page, the i-th of three: its picture on top (drawn by the caller), its name
+-- and how to use it.
+local function Tile(page, i, name, how)
+    local tile = CreateFrame("Frame", nil, page, "BackdropTemplate")
+    tile:SetSize(184, 164)
+    tile:SetPoint("CENTER", (i - 2) * 196, 8)
+    tile:SetBackdrop(BACKDROP)
+    tile:SetBackdropColor(0.04, 0.04, 0.05, 0.9)
+    tile:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.5)
+    Bigger(Label(tile, "GameFontNormal", name, 0, -14), NAME_SIZE)
+    local hint = Bigger(Label(tile, "GameFontHighlightSmall", how, 0, -48), EXPLANATION_SIZE)
+    hint:SetWidth(170)
+    hint:SetSpacing(4)
+    return tile
+end
 
+local function Build()
     wizard = CreateFrame("Frame", "RetailHDUnitFramesWizard", UIParent)
     wizard:SetSize(WIDTH, HEIGHT)
     wizard:SetPoint("CENTER", 0, 60)
@@ -390,11 +399,11 @@ local function Build()
     wizard:SetScript("OnDragStart", wizard.StartMoving)
     wizard:SetScript("OnDragStop", wizard.StopMovingOrSizing)
     CreateFrame("Frame", nil, wizard, "DialogBorderOpaqueTemplate"):SetAllPoints(wizard)
-    header = Label(wizard, "GameFontNormalLarge", "", 0, -22, "TOP", "TOP")
+    header = Bigger(Label(wizard, "GameFontNormalLarge", "", 0, -15, "TOP", "TOP"), TITLE_SIZE)
     for _, side in ipairs({ "LEFT", "RIGHT" }) do -- thin gold rules on both sides of the title
         local rule = wizard:CreateTexture(nil, "ARTWORK")
         rule:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.45)
-        rule:SetSize(70, 1)
+        rule:SetSize(80, 1)
         if side == "LEFT" then
             rule:SetPoint("RIGHT", header, "LEFT", -12, 0)
         else
@@ -404,177 +413,201 @@ local function Build()
     local close = CreateFrame("Button", nil, wizard, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", -6, -6)
     close:SetScript("OnClick", Finish)
-    backButton = Button(L.wizardBack, "BOTTOMLEFT", 24, function()
+    backButton = Button(wizard, L.wizardBack, 110, 24, function()
         ShowPage(current - 1)
     end)
-    nextButton = Button("", "BOTTOMRIGHT", -24, function()
+    backButton:SetPoint("BOTTOMLEFT", MARGIN, 14)
+    nextButton = Button(wizard, "", 110, 24, function()
         if current == #pages then
             Finish()
         else
             ShowPage(current + 1)
         end
     end)
+    nextButton:SetPoint("BOTTOMRIGHT", -MARGIN, 14)
 
-    -- 1. Welcome: the frame itself.
-    local welcome = Page("Retail HD UnitFrames", 0)
-    Sample(welcome, 1.6, 0, 40, true)
-    Label(welcome, "GameFontHighlight", L.wizardWelcome, 0, -45)
-    Label(welcome, "GameFontDisableSmall", L.wizardBy, 0, -66)
+    -- 1. Welcome: your frame and a target's, as they are set now (their texts shown).
+    local welcome = Page("Retail HD UnitFrames")
+    local shown = { hover = false }
+    Preview(welcome, "player", VIEW.full, 280, 120, shown, { pvp = true }):SetPoint("CENTER", -148, 75)
+    Preview(welcome, "target", VIEW.target, 270, 120, shown):SetPoint("CENTER", 148, 75)
+    Label(welcome, "GameFontHighlight", L.wizardWelcome, 0, -2)
+    Label(welcome, "GameFontDisableSmall", L.wizardBy, 0, -22)
+    local start = Button(welcome, L.wizardStart, 220, 36, function()
+        ShowPage(2)
+    end)
+    start:SetPoint("CENTER", 0, -116) -- in the middle of the room under the texts
+    start:SetNormalFontObject("GameFontNormalLarge")
+    start:SetHighlightFontObject("GameFontHighlightLarge")
 
-    -- 2. Texts.
-    local texts = Page(L.wizardTexts, 3)
-    Choice(texts, L.rowHealth, "health", ns.CHOICES.health, nil, TextCard(BAR .. "player-health", HEALTH))
-    Choice(texts, L.rowPower, "power", ns.CHOICES.power, nil, TextCard(BAR .. "player-mana", POWER))
-    Choice(texts, L.rowShow, "hover", NO_YES, { L.always, L.mouseover }, function(card, hover, width)
-        local fill, back = Bar(card, width - 20, 14, 0, PICTURE_Y)
-        fill(BAR .. "player-health", HEALTH[1] / HEALTH[2])
-        BarText(card, back, "PERCENT", HEALTH)
-        if hover then
-            Picture(card, "Interface\\CURSOR\\Point", 20, 20, 30, PICTURE_Y - 8, "OVERLAY", 7)
-        end
+    -- 2. Texts: what each bar says, and when both show.
+    local texts = Page(L.wizardTexts)
+    local viewer = Viewer(texts, 140, nil, { hover = true }) -- the mouse demo, on mouseover
+    Options(texts, "health", L.rowHealth, L.descHealth, ns.CHOICES.health, nil, function()
+        viewer:PointAt("health")
+    end)
+    Options(texts, "power", L.rowPower, L.descPower, ns.CHOICES.power, nil, function()
+        viewer:PointAt("mana")
+    end)
+    Options(texts, "hover", L.rowShow, L.descHover, NO_YES, { L.always, L.mouseover }, function()
+        viewer:PointAt("health", true)
     end)
 
-    -- 3. Bars: their numbers, color and health loss.
-    local bars = Page(L.wizardBars, 3)
-    Choice(bars, L.rowNumbers, "abbreviate", ns.CHOICES.abbreviate, nil, function(card, style, width)
-        local fill, back = Bar(card, width - 20, 14, 0, PICTURE_Y)
-        fill(BAR .. "player-health", 0.75)
-        local text = card:CreateFontString(nil, "OVERLAY", ns.FONT)
-        text:SetPoint("CENTER", back, "CENTER")
-        text:SetText(ns.Abbreviate(ns.EXAMPLE, style))
-    end)
-    local x, y, width = Row(bars, L.rowHealthColor, #HEALTH_COLORS)
-    for i, choice in ipairs(HEALTH_COLORS) do
-        local key, caption, family = unpack(choice)
-        local card = Card(bars, x(i), y, width, L[caption], function()
-            ns.Set(key, not ns.Get(key))
-        end, function()
-            return ns.Get(key)
+    -- 3. Health bar: how its numbers are written and the health loss.
+    local bars = Page(L.wizardBars)
+    Viewer(bars, 140, function()
+        local mode = ns.db.health
+        return {
+            hover = false,
+            health = mode ~= "NONE" and mode ~= "PERCENT" and mode or "CURRENT", -- a number to show
+        }
+    end, { values = { ns.EXAMPLE, 1905600 } }) -- large enough to abbreviate
+    Options(bars, "abbreviate", L.rowNumbers, L.descNumbers, ns.CHOICES.abbreviate)
+    Choice(bars, "lossAnimation", L.rowLoss, L.descLoss, 86, NO_YES, { L.noAnimation, L.withAnimation },
+        function(card, on)
+            Picturing(card, "player", VIEW.bars, { lossAnimation = on }, { loss = true })
         end)
-        HealthColorPicture(card, width, family)
+
+    -- 4. Health color.
+    local colors = Page(L.wizardColor)
+    Choice(colors, "classColor", L.rowColorYou, L.descColorYou, 80, NO_YES, { L.colorGreen, L.colorClass },
+        YouAndTarget)
+    Choice(colors, "partyClassColor", L.rowColorParty, L.descColorParty, 74, NO_YES, { L.colorGreen, L.colorClass },
+        Members)
+    Choice(colors, "reactionColor", L.rowColorReaction, L.descColorReaction, 104, NO_YES,
+        { L.colorGreen, L.colorAttitude }, Attitudes)
+
+    -- 5. Level, PvP and portraits: each card the part of the frame its choice changes.
+    local look = Page(L.wizardLook)
+    Choice(look, "level", L.rowLevel, L.descLevel, 102, ns.CHOICES.level, nil, function(card, style)
+        Picturing(card, "player", VIEW.level[style], { level = style, hover = true })
+    end)
+    Choice(look, "pvp", L.rowPvP, L.descPvP, 96, ns.CHOICES.pvp, nil, function(card, style)
+        Picturing(card, "player", VIEW.pvp, { pvp = style }, { pvp = true })
+    end)
+    Choice(look, "classIcons", L.rowPortrait, L.descPortrait, 90, NO_YES, { L.portrait, L.classIcon },
+        function(card, icon)
+            Picturing(card, "player", VIEW.portrait, { classIcons = icon })
+        end)
+
+    -- 6. Extras: pieces of the frames that can be hidden, shown close.
+    local extras = Page(L.wizardExtras)
+    Choice(extras, "groupTab", L.rowGroupTab, L.descGroupTab, 80, SHOW_HIDE, { L.show, L.hide },
+        function(card, on)
+            Picturing(card, "player", VIEW.group, { groupTab = on, hover = true }, { group = true })
+        end)
+    Choice(extras, "threat", L.rowThreat, L.descThreat, 100, SHOW_HIDE, { L.withThreat, L.noThreat },
+        function(card, on)
+            Picturing(card, "target", VIEW.threat, { threat = on, hover = true }, { threat = true })
+        end)
+    Choice(extras, "nameBackground", L.rowNameBackground, L.descNameBackground, 86, SHOW_HIDE,
+        { L.withBackground, L.noBackground }, function(card, on)
+            Picturing(card, "target", VIEW.nameBackground, { nameBackground = on, hover = true })
+        end)
+
+    -- 7. Resting: each card moves only what it is about.
+    local rest = Page(L.wizardRest)
+    Choice(rest, "restAnimation", L.rowRestAnimation, L.descRestAnimation, 140, SHOW_HIDE, { L.withZzz, L.noZzz },
+        function(card, on)
+            Picturing(card, "player", VIEW.zzz, { restAnimation = on, restGlow = false, hover = true },
+                { resting = true })
+        end)
+    Choice(rest, "restGlow", L.rowRestGlow, L.descRestGlow, 140, SHOW_HIDE, { L.withGlow, L.noGlow },
+        function(card, on)
+            Picturing(card, "player", VIEW.glow, { restGlow = on, restAnimation = false, hover = true },
+                { resting = true })
+        end)
+
+    -- 8. Dark mode: how dark (in the chosen color), and the color.
+    local dark = Page(L.wizardDark)
+    local Make = Section(dark, L.rowIntensity, L.descDarkMode, #ns.CHOICES.darkMode, 108)
+    for i, mode in ipairs(ns.CHOICES.darkMode) do
+        local card = Make(i, mode == "OFF" and L.darkOriginal or L["darkMode" .. mode], function()
+            ns.SetDarkness(mode)
+        end, function()
+            return ns.db.darkMode == mode
+        end)
+        Scene(card)
+        Picturing(card, "player", VIEW.ring, function()
+            return { darkMode = mode, darkColor = ns.db.darkColor, hover = true }
+        end)
     end
-    Choice(bars, L.rowLoss, "lossAnimation", NO_YES, { L.no, L.yes }, function(card, on, width)
-        local fill = Bar(card, width - 20, 14, 0, PICTURE_Y)
-        if on then
-            fill(BAR .. "player-health", 0.8, -1):SetVertexColor(1, 0, 0)
-        end
-        fill(BAR .. "player-health", 0.55)
+    local function Darkness()
+        return ns.db.darkMode ~= "OFF" and ns.db.darkMode or "MEDIUM"
+    end
+    Make = Section(dark, L.rowColor, L.descDarkColor, 2, 108)
+    local black = Make(1, L.darkBlack, function()
+        ns.Set("darkMode", Darkness()) -- a preset: plain black
+    end, function()
+        return ns.db.darkMode ~= "OFF" and not ns.CustomColor()
     end)
-
-    -- 4. Level, PvP and portraits: the name line, the portrait with its PvP icon, the class icon.
-    local look = Page(L.wizardLook, 3)
-    Choice(look, L.rowLevel, "level", ns.CHOICES.level, nil, function(card, style, width)
-        local barWidth = width - 40
-        local fill = Bar(card, barWidth, 12, 0, PICTURE_Y - 6)
-        fill(BAR .. "player-health", 0.75)
-        if style == "RETAIL" then
-            Label(card, "GameFontNormalSmall", playerName, 2 - barWidth / 2, PICTURE_Y, "BOTTOMLEFT")
-            Label(card, "GameFontNormalSmall", playerLevel, barWidth / 2 - 2, PICTURE_Y, "BOTTOMRIGHT")
-            return
-        end
-        Label(card, "GameFontNormalSmall", playerName, 0, PICTURE_Y, "BOTTOM")
-        if style == "FOREVER" then
-            local x = -barWidth / 2 - 4
-            local circle = Picture(card, nil, 24, 24, x, PICTURE_Y - 6, "ARTWORK", 7)
-            if not Copy(circle, "LevelBackgroundCircle") then
-                circle:SetTexture(DISC)
-                circle:SetVertexColor(0.15, 0.15, 0.15)
-            end
-            Label(card, "GameFontNormalSmall", playerLevel, x, PICTURE_Y - 6)
-        end
+    Scene(black)
+    Picturing(black, "player", VIEW.ring, function()
+        return { darkMode = Darkness(), darkColor = { 0, 0, 0 }, hover = true }
     end)
-    Choice(look, L.rowPvP, "pvp", ns.CHOICES.pvp, nil, function(card, style)
-        Portrait(card, 36, 10, PICTURE_Y)
-        if style == "RETAIL" then
-            PvPIcon(card, 36, 10 - 18.5, PICTURE_Y)
-        elseif style == "FOREVER" then
-            local badge = Picture(card, nil, 26, 26, -12, PICTURE_Y, "OVERLAY")
-            if not Copy(badge, "PvpBackgroundIcon") then
-                badge:SetTexture("Interface\\TargetingFrame\\UI-PVP-" .. playerFaction)
-            end
-        end
-    end)
-    Choice(look, L.rowPortrait, "classIcons", NO_YES, { L.portrait, L.classIcon }, function(card, icon)
-        local _, class = UnitClass("player")
-        local atlas = icon and ns.Readable(class) and class and GetClassAtlas and GetClassAtlas(class) -- the game's
-        if atlas then
-            Picture(card, nil, 40, 40, 0, PICTURE_Y):SetAtlas(atlas)
-        else
-            Portrait(card, 40, 0, PICTURE_Y)
-        end
-    end)
-
-    -- 5. Extras: pieces of the frames that can be hidden.
-    local extras = Page(L.wizardExtras, 3)
-    Choice(extras, L.rowGroupTab, "groupTab", SHOW_HIDE, { L.show, L.hide }, function(card, shown, width)
-        NameLine(card, width)
-        if shown then
-            local x = width / 2 - 42
-            Picture(card, nil, 46, 13, x, PICTURE_Y + 12, "ARTWORK", 7):SetColorTexture(0.1, 0.1, 0.1, 0.9)
-            Label(card, "GameFontHighlightSmall", (GROUP or "Group") .. " 1", x, PICTURE_Y + 12)
-        end
-    end)
-    Choice(extras, L.rowThreat, "threat", SHOW_HIDE, { L.show, L.hide }, function(card, shown, width)
-        NameLine(card, width, true)
-        if shown then
-            Picture(card, nil, 36, 13, 0, PICTURE_Y + 15, "ARTWORK", 7):SetColorTexture(0.75, 0.1, 0.1, 0.9)
-            Label(card, "GameFontHighlightSmall", "100%", 0, PICTURE_Y + 15)
-        end
-    end)
-    Choice(extras, L.rowNameBackground, "nameBackground", SHOW_HIDE, { L.show, L.hide }, function(card, shown, width)
-        NameLine(card, width, shown)
-    end)
-
-    -- 6. Dark mode: the intensity presets (the frame art at each, in black), or a color of one's own.
-    local dark = Page(L.wizardDark, 2)
-    Choice(dark, L.rowIntensity, "darkMode", ns.CHOICES.darkMode, nil, function(card, mode, width)
-        -- on a light scene, as over the game world: dark art on the black card could not be seen
-        Picture(card, nil, width - 12, 46, 0, PICTURE_Y, "ARTWORK", -8):SetColorTexture(0.5, 0.52, 0.45)
-        local art, corner = Sample(card, 0.45, 0, PICTURE_Y)
-        local r, g, b = ns.Tint(mode, BLACK)
-        art:SetVertexColor(r or 1, g or 1, b or 1)
-        corner:SetVertexColor(r or 1, g or 1, b or 1)
-    end, function(mode)
-        return ns.db.darkMode == mode and not ns.CustomColor()
-    end)
-    local x, y, width = Row(dark, L.rowColor, 1)
-    local pick = Card(dark, x(1), y, width, L.darkColorButton, function()
+    local other = Make(2, L.darkOther, function()
         ns.PickColor(Refresh)
     end, ns.CustomColor)
-    Picture(pick, nil, width - 12, 46, 0, PICTURE_Y, "ARTWORK", -8):SetColorTexture(0.5, 0.52, 0.45) -- the same scene
-    Picture(pick, nil, 46, 24, 0, PICTURE_Y):SetColorTexture(0.8, 0.8, 0.8)
-    local swatch = Picture(pick, nil, 42, 20, 0, PICTURE_Y, "OVERLAY")
-    table.insert(refreshers, function()
-        local color = ns.db.darkColor
-        swatch:SetColorTexture(color[1], color[2], color[3])
+    Scene(other)
+    Picturing(other, "player", VIEW.ring, function()
+        return { darkMode = Darkness(), darkColor = ns.CustomColor() and ns.db.darkColor or EXAMPLE_COLOR,
+            hover = true }
     end)
 
-    -- 7. Done: where the settings are, any time: /rhd, the options and the minimap.
-    local done = Page(L.wizardDone, 0)
-    Picture(done, "Interface\\RaidFrame\\ReadyCheck-Ready", 64, 64, 0, 70)
-    Label(done, "GameFontHighlightLarge", L.wizardDoneHint, 0, 10)
-    Label(done, "GameFontNormalHuge", "/rhd", 0, -28)
-    Label(done, "GameFontHighlight", L.wizardDoneMore, 0, -62)
+    -- 9. Done: the three ways back to the settings, each a tile with its picture, and a button into
+    -- them now.
+    local done = Page(L.wizardDone)
+    Picture(done, "Interface\\RaidFrame\\ReadyCheck-Ready", 52, 52, 0, 164)
+    Bigger(Label(done, "GameFontHighlight", L.wizardDoneHint, 0, 120), NAME_SIZE)
 
-    -- Progress: one dot per page; a click on a dot goes straight to its page.
+    local typed = CreateFrame("Frame", nil, Tile(done, 1, L.doneChat, L.doneChatHint), "BackdropTemplate")
+    typed:SetSize(140, 34) -- the chat's input line
+    typed:SetPoint("CENTER", typed:GetParent(), "TOP", 0, -42)
+    typed:SetBackdrop(BACKDROP)
+    typed:SetBackdropColor(0, 0, 0, 1)
+    typed:SetBackdropBorderColor(LIGHT[1], LIGHT[2], LIGHT[3])
+    Bigger(Label(typed, "GameFontNormalLarge", "/rhd|cffffffff_|r", 10, 0, "LEFT", "LEFT"), NAME_SIZE)
+
+    local menu = Tile(done, 2, L.doneMenu, L.doneMenuPath)
+    Picture(menu, "Interface\\Icons\\INV_Misc_Wrench_01", 52, 52, 0, 34)
+
+    local minimap = Tile(done, 3, L.doneMinimap, L.minimapLeft .. "\n" .. L.minimapRight)
+    Picture(minimap, "Interface\\AddOns\\RetailHDUnitFrames\\media\\icon", 56, 56, 0, 34)
+    table.insert(refreshers, function()
+        minimap:SetAlpha(ns.db.minimapButton and 1 or 0.4) -- its entry turned off in the options
+    end)
+
+    local config = Button(done, L.openConfig, 220, 36, function()
+        if InCombatLockdown() then -- the client restricts opening its options in combat
+            UIErrorsFrame:AddMessage(ERR_NOT_IN_COMBAT, 1, 0.1, 0.1)
+            return
+        end
+        Finish()
+        ns.OpenOptions()
+    end)
+    config:SetPoint("CENTER", 0, -138)
+    config:SetNormalFontObject("GameFontNormalLarge")
+    config:SetHighlightFontObject("GameFontHighlightLarge")
+
+    -- Progress, between the buttons: which step this is, over one dot per page (a click on a dot
+    -- goes straight to its page).
     for i = 1, #pages do
         local dot = CreateFrame("Button", nil, wizard)
         dot:SetSize(14, 14)
-        dot:SetPoint("CENTER", (i - (#pages + 1) / 2) * 16, HEIGHT / 2 - 50)
+        dot:SetPoint("BOTTOM", (i - (#pages + 1) / 2) * 16, 15)
         dot:SetScript("OnClick", function()
             PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
             ShowPage(i)
         end)
         dots[i] = Picture(dot, DISC, 8, 8, 0, 0, "OVERLAY")
     end
-    -- and, centered under the dots, which step this is
-    step = Label(wizard, "GameFontDisableSmall", "", 0, HEIGHT / 2 - 64)
+    step = Label(wizard, "GameFontDisableSmall", "", 0, 30, "BOTTOM", "BOTTOM")
 end
 
 function ns.ShowWizard()
     if not wizard then
         Build()
     end
+    wizard:Show() -- first: only what is visible is drawn again
     ShowPage(1)
-    wizard:Show()
 end

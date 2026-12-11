@@ -22,12 +22,15 @@ local DEFAULTS = {
     groupTab = true,
     threat = true,
     nameBackground = true,
+    restAnimation = true,
+    restGlow = true,
     darkMode = "OFF",
     darkColor = { 0, 0, 0 },
     minimapButton = true,
     wizardDone = false,
 }
-local TEXT_MODES = { "NONE", "NUMERIC", "PERCENT", "BOTH" }
+-- CURRENT: the value alone. NUMERIC: value / maximum, as the client's own numeric text.
+local TEXT_MODES = { "NONE", "CURRENT", "NUMERIC", "PERCENT", "BOTH" }
 local CHOICES = {
     health = TEXT_MODES,
     power = TEXT_MODES,
@@ -192,6 +195,12 @@ local APPLY = {
     groupTab = Relayout,
     threat = Relayout,
     nameBackground = Relayout,
+    restAnimation = function()
+        ns.UpdateRest()
+    end,
+    restGlow = function()
+        ns.UpdateRest()
+    end,
     minimapButton = function()
         ns.UpdateCompartment()
     end,
@@ -213,6 +222,13 @@ function ns.Set(key, value)
     Store(key, value)
     APPLY[key]()
     Notify(key)
+end
+
+-- How dark, keeping the color: the wizard sets the two apart (the panel's presets are black).
+function ns.SetDarkness(mode)
+    ns.db.darkMode = mode
+    ns.UpdateTint()
+    Notify("darkMode")
 end
 
 -- Picking a color turns dark mode on (Medium) when it is off, at the current intensity otherwise;
@@ -308,6 +324,8 @@ function ns.InitOptions()
     Checkbox("groupTab")
     Checkbox("threat")
     Checkbox("nameBackground")
+    Checkbox("restAnimation")
+    Checkbox("restGlow")
     Dropdown("darkMode")
     Button(L.darkColor, L.darkColorButton, L.darkColorTip, function()
         ns.PickColor()
